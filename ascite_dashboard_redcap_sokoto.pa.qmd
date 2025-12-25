@@ -1,0 +1,3360 @@
+---
+title: "🇳🇬 Outbreak Investigation of Acute Ascites in Sokoto"
+format: 
+  dashboard:
+    embed-resources: true
+    nav-buttons:
+      - icon: globe
+        href: https://www.who.int/tools/global-clinical-platform
+logo: images/my_logo_white.png
+theme: [sandstone, theme/custom2.css]
+fig-width: 10
+fig-asp: 0.3
+# params:
+  # month: "October"
+  # year: "2023"
+  # # 2021 rates: https://www.cdc.gov/nchs/data/nvsr/nvsr72/nvsr72-01.pdf
+  # us_cesarean_rate: 0.321 
+  # us_preterm_rate:  0.1049
+  # threshold_diff: 0.02
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r}
+#| label: load-packages
+#| message: false
+#| show: false
+#| include: false
+
+library(here)
+source(here("function/","cholera_dash.R"))
+source(here("function/","cholera_prep.R"))
+
+source(here("function/","controls_mapping_fun.R"))
+source(here("function/","cases_mapping_fun.R"))
+
+
+library(DT)
+library(CoordinateCleaner) 
+
+library(highcharter) # for sparkine
+# theme_set(theme_minimal(base_size = 24, base_family = "Atkinson Hyperlegible"))
+library(haven)
+library(bslib)
+library(bsicons)
+library(tidyverse)
+library(dplyr)
+library(stringr)
+library(rstatix)
+library(highcharter)
+library(REDCapR)
+library(summarytools) # unlabel
+library(readxl)
+library(whomapper)
+
+library(usethis)
+use_git_config(user.name = "Antoine Chaillon", user.email = "achaillon@health.ucsd.edu")
+git_vaccinate()
+create_github_token()
+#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
+# Current password: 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
+# gitcreds::gitcreds_set()
+# git init
+
+```
+
+
+
+
+```{r}
+#| label: prep-data
+#| results: hide
+#| message: false
+#| show: false
+
+hm_refs <- readRDS(here("data","hm_refs.RDS"))
+hm_data <- readRDS(here("data","hm_data.RDS"))
+
+
+alkaloid_data=readRDS(here("data","alkaloid_data.RDS"))
+# REDCap project uri
+uri         <- 'https://extranet.who.int/edcrc/api/'
+
+
+# * Tokens ----
+tokens_cases = c(
+        "cases" = "BC3D00F9713AE2E222D1CA3A569F4D83"
+)
+tokens_controls = c(
+        "controls" = "6B98F0B55A99A30BFA9071C408E7C098"
+)
+
+
+# * Raw data ----
+# Import data from REDcap and combine languages COMMENTED OUT SINCE I DON'T
+# data_cases_raw = import_redcap_data(tokens_cases, uri)
+# data_control_raw = import_redcap_data(tokens_controls, uri)
+
+data_cases_raw = read.csv("/Users/antoinechaillon/Dropbox/_who/_ascite/_codes/data/redcap2/cases/MultinationalOutbrea_DATA_2025-09-19_1626.csv")
+data_control_raw = read.csv("/Users/antoinechaillon/Dropbox/_who/_ascite/_codes/data/redcap2/controls/MultinationalOutbrea_DATA_2025-09-19_1625.csv")
+data_controls<- process_controls(data_control_raw)
+data_cases<- process_cases(data_cases_raw)
+data_cc <- data_postprocessing(cases,controls)
+data_cc_hm <- process_hm(data_cc,hm_data)
+
+process_map_country <- function(cases_in,controls_in,iso3){
+        data_sum<- cases_in|>
+                dplyr::summarise(cases=n_distinct(record_id),
+                                 .by=adm2_name)|>dplyr::filter(!is.na(adm2_name))
+        
+        data_control_sum<- controls_in|>
+                dplyr::summarise(controls=n_distinct(record_id),
+                                 .by=adm2_name)|>dplyr::filter(!is.na(adm2_name))
+        
+        data_sum_combined<- data_sum|>dplyr::left_join(data_control_sum,by="adm2_name")
+        sfs <- whomapper::pull_sfs(adm_level = 2, query_server = T,iso3 = iso3)
+        ## sfs <- whomapper::pull_sfs(adm_level = 1, query_server = F)
+        ## sfs<- sfs[sfs$iso_3_code=="NGA",]
+        
+        
+        data_cc_sf <- left_join(
+                sfs,
+                data_sum_combined,
+                by = c("adm2_name" = "adm2_name")
+        )
+}
+
+data_cc_sf <- process_map_country(data_cases,data_controls,"NGA")
+
+
+process_map_states <- function(cases_in,controls_in,iso3){
+        data_sum_state<- cases_in|>
+                dplyr::summarise(cases=n_distinct(record_id),
+                                 .by=adm1_name)|>dplyr::filter(!is.na(adm1_name))
+        
+        data_control_sum_state<- controls_in|>
+                dplyr::summarise(controls=n_distinct(record_id),
+                                 .by=adm1_name)|>dplyr::filter(!is.na(adm1_name))
+        
+        data_sum_combined_state <- data_sum_state|>dplyr::left_join(data_control_sum_state,by="adm1_name")
+        sfs_state <- whomapper::pull_sfs(adm_level = 1, query_server = T,iso3 =iso3)
+        data_cc_sf_state <- left_join(
+                sfs_state,
+                data_sum_combined_state,
+                by = c("adm1_name" = "adm1_name")
+        )
+        data_cc_sf_state
+}
+data_cc_sf_state <- process_map_states(data_cases,data_controls,"NGA")
+
+
+
+
+# data_cases|>dplyr::select(contains("date"))
+as_of<- max(as.Date(data_cases$date_hosp_admit),na.rm=T)
+total_cases <- data_cases$record_id|>n_distinct()
+total_controls <- data_controls$record_id|>n_distinct()
+
+sex_df<- data_cases|>distinct(record_id,sex.factor)|>dplyr::filter(sex.factor=="Female")
+female_perc<- sex_df$record_id|>n_distinct()/data_cases$record_id|>n_distinct()
+
+data4pie<- data_cases|>dplyr::summarise(n=n(),.by=Sex)
+
+
+sex_pie <- plot_ly(
+  data = data4pie,
+  labels = ~Sex,
+  values = ~n,
+  type = 'pie',
+  textinfo = 'label+percent',
+  insidetextorientation = 'radial',
+  textfont = list(size = 24, color = "white", family = "Arial", weight = "bold"),
+    marker = list(
+    # colors = pal_vintage[1:nrow(fruit_data)],
+    # colors = c("#c12e34", "#074895"),
+    # colors = c("rgba(255, 255, 255, 0.2)", "rgba(255, 255, 255, 0.2)"),
+    colors = c(hex_to_rgba("#f5f5f2", 0.4),hex_to_rgba("#f5f5f2", 0.2)),
+    line = list(color = "white", width = 2)  # white borders
+  ),
+  domain = list(x = c(0, 1), y = c(0, 1)),  # full box
+  showlegend = FALSE
+) %>%
+  layout(
+    autosize = TRUE, # for zero margin
+    margin = list(t = 0, r = 0, l = 0, b = 0),
+    paper_bgcolor = "transparent",
+    plot_bgcolor = "transparent"
+  ) %>%
+  config(displayModeBar = FALSE)
+
+
+
+total_controls<- data_controls$record_id|>n_distinct()
+total_cases<- data_cases$record_id|>n_distinct()
+data_pa<- data_cc|>dplyr::filter(!is.na(alkaloid_level))
+# table(data_pa$cohort)
+
+
+# overall_cfr=total_deaths/total_cases
+total_hiv_controls<- data_controls|>dplyr::filter(hiv_status=="People with HIV")|>dplyr::select(record_id)|>n_distinct()
+
+total_hiv<- data_cases|>dplyr::filter(hiv_status=="People with HIV")|>dplyr::select(record_id)|>n_distinct()
+hiv_perc<- total_hiv/data_cases$record_id|>n_distinct()
+
+total_below15<- data_cases|>dplyr::filter(age.factor%in%c("0-6 days", "7-27 days", 
+"28-182 days", "183-364 days", "1-4 years", "5-9 years", "10-14 years"))|>dplyr::select(record_id)|>n_distinct()
+below15_perc<- total_below15/data_cases$record_id|>n_distinct()
+
+total_below5<- data_cases|>dplyr::filter(age.factor%in%c("0-6 days", "7-27 days", 
+"28-182 days", "183-364 days", "1-4 years"))|>dplyr::select(record_id)|>n_distinct()
+below5_perc<- total_below5/data_cases$record_id|>n_distinct()
+
+data_sex<- data_cc|>
+        dplyr::filter(cohort=="cases")|>
+  dplyr::filter(!is.na(Sex))%>%
+  dplyr::group_by(Sex,week = lubridate::floor_date(date_hosp_admit, "week"))%>%
+  dplyr::mutate(week_start = floor_date(date_hosp_admit, "week", 1)) %>%
+  dplyr::filter(!is.na(Sex)) %>%
+  # filter(week_start > lubridate::ymd("2022-05-01")) %>%
+  dplyr::filter(!is.na(week_start)) %>%
+  dplyr::group_by(week_start) %>%
+  dplyr::summarise(
+    count_male = sum(Sex %in% "Male"),
+    count_female = sum(Sex %in% "Female"),
+    
+    count_male_female = n(),
+    prop_male = sum(Sex %in% "Male") / n()
+  )%>%dplyr::ungroup()
+
+
+sparkline_card <- plot_ly(
+  data = data_sex,
+  textfont = list(size = 18, color = "white", family = "Arial"#, weight = "bold"
+                  ),
+    marker = list(
+    # colors = pal_vintage[1:nrow(fruit_data)],
+    # colors = c("#ee636e", "#5470c6"),
+    line = list(color = "white", width = 2)  # white borders
+  ),
+  domain = list(x = c(0, 1), y = c(0, 1)),  # full box
+  showlegend = FALSE
+)%>%
+        add_lines(
+                x = ~week_start, y = ~count_male_female,
+                color = I("white"), span = I(1),
+                fill = 'tozeroy', alpha = 0.2
+        )  %>%
+     layout(hovermode = "x",
+            font = list(color = "white"),
+                xaxis = list(visible = F, showgrid = F, title = ""),
+                yaxis = list(visible = F, showgrid = F, title = ""),
+    autosize = TRUE, # for zero margin
+    margin = list(t = 0, r = 0, l = 0, b = 0),
+    paper_bgcolor = "transparent",
+    plot_bgcolor = "transparent"
+  #     annotations = list(
+  #   list(
+  #     text = "<b>Cases over time</b>",
+  #     x = 0,
+  #     y = 15.0,
+  #     xref = "paper",
+  #     yref = "paper",
+  #     showarrow = FALSE,
+  #     font = list(size = 18, color = "white", family = "Arial"),
+  #     align = "left"
+  #   )
+  # )
+  ) %>%
+  config(displayModeBar = FALSE)
+
+bar_data <- data.frame(
+  Group = c("Cases", "Controls"),
+  Count = c(total_cases, total_controls)
+)
+
+bar_chart <- plot_ly(
+  data = bar_data,
+  x = ~Count,
+  y = ~Group,
+  type = 'bar',
+  orientation = 'h',
+  text = ~paste0(Count),
+  textposition = 'auto',
+  marker = list(
+    color = c("#d2fbd4",  "#3a7c89"),
+    line = list(color = "white", width = 2)
+  ),
+  textfont = list(size = 20, color = "white", family = "Arial", weight = "bold")
+) %>%
+  layout(
+    xaxis = list(visible = FALSE, showgrid = FALSE),
+    yaxis = list(visible = TRUE, showgrid = FALSE, tickfont = list(size = 20, color = "white")),
+    margin = list(l = 80, r = 10, t = 20, b = 10),
+    paper_bgcolor = "transparent",
+    plot_bgcolor = "transparent",
+    bargap = 0.4
+  ) %>%
+  config(displayModeBar = FALSE, responsive = TRUE)
+
+color_palette <- c("#CC79A7", "#009E73")
+bar_data <- data.frame(
+  Category = c("Cases", "Controls"),
+  Count = c(total_cases, total_controls),
+  Label = c(paste0("Cases<br>",total_cases), paste0("Controls<br>",total_controls))
+)
+stack_bar <- plot_ly(
+  bar_data,
+  y = ~"Total",  # one y value for stacking
+  x = ~Count,
+  type = 'bar',
+    # opacity = 0.6,  # ← Adjust opacity here
+
+  orientation = 'h',
+  text = ~Label,
+  textposition = 'inside',
+  insidetextanchor = 'middle',  # center the text inside
+  marker = list(
+    # color = c("#448c8a",  "#0d585f"),
+    color = c("rgba(255, 255, 255, 0.2)", "rgba(255, 255, 255, 0.2)"),
+    line = list(color = "white", width = 3)
+  ),
+  textfont = list(size = 18, color = "white", family = "Arial", weight = "bold"),
+  showlegend = FALSE
+) %>%
+  layout(
+    barmode = 'stack',
+    xaxis = list(visible = FALSE, showgrid = FALSE),
+    yaxis = list(visible = FALSE),
+    margin = list(t = 0, r = 0, b = 0, l = 0),
+    paper_bgcolor = "transparent",
+    plot_bgcolor = "transparent"
+  ) %>%
+  config(displayModeBar = FALSE, responsive = TRUE)
+```
+
+```{r}
+#| label: load-data
+#| message: false
+
+
+
+data_sex_control<- data_cc|>
+        dplyr::filter(cohort=="controls")|>
+  dplyr::filter(!is.na(Sex))%>%
+  dplyr::group_by(Sex,week = lubridate::floor_date(date_hosp_admit, "week"))%>%
+  dplyr::mutate(week_start = floor_date(date_hosp_admit, "week", 1)) %>%
+  dplyr::filter(!is.na(Sex)) %>%
+  # filter(week_start > lubridate::ymd("2022-05-01")) %>%
+  dplyr::filter(!is.na(week_start)) %>%
+  dplyr::group_by(week_start) %>%
+  dplyr::summarise(
+    count_male = sum(Sex %in% "Male"),
+    count_female = sum(Sex %in% "Female"),
+    
+    count_male_female = n(),
+    prop_male = sum(Sex %in% "Male") / n()
+  )%>%dplyr::ungroup()
+
+data_time<- data_cases|>
+  dplyr::filter(!is.na(date_hosp_admit))%>%
+        dplyr::arrange(date_hosp_admit)|>
+        dplyr::mutate(date=date_hosp_admit)|>
+  dplyr::summarise(
+    count = n(),.by=date  )%>%dplyr::ungroup()
+# Create a complete sequence of dates from the min to max date
+all_dates <- tibble(date = seq(min(data_time$date), max(data_time$date), by = "day"))
+time_period <- paste0("",min(all_dates$date),"-", max(all_dates$date))
+# Left join with full date sequence and replace missing counts with 0
+data_time_complete <- all_dates |> 
+  dplyr::left_join(data_time, by = "date") |> 
+  dplyr::mutate(count = tidyr::replace_na(count, 0))
+
+
+
+
+hc <- hchart(data_time_complete, "area", hcaes(date, count), name = "lines of code")  %>%
+  hc_size(height = 100) %>%
+  hc_credits(enabled = FALSE) %>%
+  hc_add_theme(hc_theme_sparkline_vb())
+
+# hc2 <- hchart(data_time_complete, "line", hcaes(date, count), name = "Distance")  %>% 
+#   hc_size(height = 100) %>% 
+#   hc_credits(enabled = FALSE) %>% 
+#   hc_add_theme(hc_theme_sparkline_vb()) 
+# 
+# hc3 <- hchart(data_time_complete, "column", hcaes(date, count), name = "Daily amount")  %>% 
+#   hc_size(height = 100) %>% 
+#   hc_credits(enabled = FALSE) %>% 
+#   hc_add_theme(hc_theme_sparkline_vb())
+
+# data_cases|>hiv_fun2() # to get HIV_ART
+
+
+
+
+
+
+to_yn_num_dis <- function(vec_in){
+        vec_out <- case_when(
+                vec_in %in% 1 ~ 1,
+                vec_in %in% 2 ~ 0,
+                vec_in == 98 ~ NA,
+                .default = NA
+        ) 
+        return(vec_out)
+}
+to_yn_char <- function(vec_in){
+        vec_out <- case_when(
+                vec_in %in% c("1") ~ "Yes",
+                vec_in %in% c("0") ~ "No",
+                vec_in %in% c("98") ~ NA,
+                .default = NA
+        ) 
+        return(vec_out)
+}
+
+
+selected_var=c("Sex", "Age")
+
+tab_1<- data_cases|>
+        dplyr::select(selected_var,contains("dx_"))|>
+        dplyr::select(!contains("factor"))|>
+        dplyr::select(where(~ !all(is.na(.))))|>
+        sjlabelled::label_to_colnames()|>
+        dplyr::mutate(across(-c(selected_var),to_yn_char))|>
+                dplyr::mutate(Age=as.factor(Age))|>
+                dplyr::mutate(Age=droplevels(Age))|>
+        # labelled::set_variable_labels(
+        #         clinical_conclusion.factor = "Clinical conclusions",
+        #         vital_outcome.factor = "Vital outcomes",
+        #         ctc_adm_s.factor = "Service at intake") |>
+        tbl_summary(  missing = "no",
+                      # missing_text = "Missing/Unknown", 
+                        statistic = list(
+                all_continuous() ~ "{median} ({min}, {max})",
+                all_categorical() ~ "{n}/{N} ({p}%)"))|>
+        gtsummary::add_stat_label() |>
+        gtsummary::bold_labels() |>
+        gtsummary::modify_header(list(label ~ "**Variable**")) |>
+        gtsummary::as_gt()|>
+        tab_style(
+                style = cell_fill(color = "#436ec1",alpha=0.6),  # Light red fill
+                locations = cells_body(
+                        rows = grepl("Confirmed", label)  # Apply to rows containing "Positive"
+                )
+        ) |>
+        tab_style(
+                style = cell_fill(color = "#436ec1",alpha=0.6),  # Light red fill
+                locations = cells_body(
+                        rows = grepl("Death", label)  # Apply to rows containing "Positive"
+                )
+        )|>theme_gt_compact()
+
+
+
+
+
+
+
+# CLINICAL DETAILS (ON ADMISSION)
+
+
+tab_2 <- data_cases |>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> 
+        # dplyr::select("country","record_id",starts_with("adm73")&!contains("factor"))|>sjlabelled::label_to_colnames()|>
+        dplyr::select("record_id",contains("sx_"))|>
+        dplyr::select(!contains("factor"))|>
+        sjlabelled::label_to_colnames()|>
+        # dplyr::select(!contains("d_sx_"))|>
+        unlabel()|>pivot_longer(
+                cols = -c(`Record ID`),
+                names_to = "name",
+                values_to = "value"
+        )|>
+        dplyr::mutate(value_num=to_yn_num(value))|>
+        dplyr::filter(!is.na(value))|>
+        dplyr::summarise(n=sum(value_num,na.rm=T),.by=c(`Record ID`,name))|>
+        dplyr::mutate(prev=ifelse(n>0,"Yes","No"),.by=c(name))|>
+        dplyr::summarise(
+                N = n_distinct(`Record ID`),#sum(!is.na(prev)),
+                n = sum(str_count("Yes",prev)),
+                pct = n / N,
+                .by = c(name)
+        ) |>
+        dplyr::mutate(
+                lab_pct = str_c(round(pct * 100), "%"),
+                lab_n = str_c(n, " / ", N)
+        ) |>
+        dplyr::arrange(desc(n)) |>
+        
+        dplyr::select(-lab_pct)|>
+        # dplyr::filter(n>0)|> # to only keep if present
+        gt()|>
+        # gt_merge_stack(col1 = location, col2 = groups) %>%
+        cols_label(name = "Variable",
+                   N = "Sample size",
+                   n = "Prevalence",
+                   lab_n="Frequency",
+        ) %>%
+        fmt_percent(
+                columns = pct,
+                decimals = 1
+        )|>
+        cols_align(
+                align = c( "center"),
+                columns = c(pct,N,n,lab_n)
+        )|>
+        gt_plt_bar(n, fill = colors[1],color =colors[1] )%>%
+        gt_color_rows(pct, palette = c("white", colors[1])) |>
+        cols_width(name~px(60))%>%
+        tab_options(heading.title.font.size = px(24)) %>%
+        # tab_header(
+        #         title = md(paste0("**Chronic conditions**"))
+        # )|>
+        tab_source_note(md("Source: *WHO*"))
+
+
+```
+
+#  {.sidebar width="12%" collapse="true"}
+
+------------------------------------------------------------------------
+
+![](images/logo3.png){.lightbox}
+
+------------------------------------------------------------------------
+
+This dashboard displays statistics of reported cases of ascites in 🇳🇬 as of `r as_of`
+
+|                      |                                    |
+|----------------------|------------------------------------|
+| **Total cases**      | `r total_cases`                    |
+| **Total controls**   | `r total_controls`                 |
+| **Female cases**     | `{r} scales::percent(female_perc)` |
+| **Persons with HIV** | `r total_hiv`                      |
+| **Below 5 yrs**      | `{r} scales::percent(below5_perc)` |
+
+------------------------------------------------------------------------
+
+::: {.callout-note collapse="true"}
+## Disclaimer
+
+Data are provided by many contributors through the [the WHO Clinical data platform](https://www.who.int/tools/global-clinical-platform) and are not necessarily representative. To become a contributor, please see the [terms of use](https://cdn.who.int/media/docs/default-source/documents/emergencies/terms-of-use-global-covid19-data-platform_all.pdf) and [register here](https://extranet.who.int/edcrc/surveys/?s=3J8KAHDCTYFPMKLY).
+:::
+
+# Overview
+
+## Row {height="20%"}
+
+```{r}
+#| expandable: false
+
+
+value_box(
+  title = "Cohort",
+  value = div(
+    class = "d-flex flex-column",
+    span("95 Cases", style = "font-size: 2.2rem; font-weight: 600;"),
+    span("250 Controls", style = "font-size: 2.2rem; font-weight: 600;")
+  ),
+  showcase = fa("people-group", height = "3em", prefer_type = "regular"),
+  showcase_layout = "left center",
+  theme = value_box_theme(
+    fg = "#FFFFFF",
+    bg = "#f2bc40"
+  ),
+  class = "shadow-sm rounded-3"
+)
+
+
+```
+
+```{r}
+#| expandable: false
+
+
+value_box(
+  title = "Heavy Metal Measured",
+  value = div(
+    class = "d-flex flex-column",
+    span("40 Cases", style = "font-size: 2.2rem; font-weight: 600;"),
+    span("92 Controls", style = "font-size: 2.2rem; font-weight: 600;")
+  ),
+  showcase = fa("biohazard", height = "3em", prefer_type = "regular"),
+  showcase_layout = "left center",
+  theme = value_box_theme(
+    fg = "#FFFFFF",
+    bg = "#5470c6"
+  ),
+  class = "shadow-sm rounded-3"
+)
+
+
+
+# card(
+#   full_screen = TRUE,
+#   style = "background-color: #5470c6; color: #5470c6;", #  height: 400px;
+#   sparkline_card  # Use output with full height
+# )
+
+
+```
+
+```{r}
+#| expandable: false
+
+
+value_box(
+  title = "Alkaloid Measured",
+  value = div(
+    class = "d-flex flex-column",
+    span("22 Cases", style = "font-size: 2.2rem; font-weight: 600;"),
+    span("16 Controls", style = "font-size: 2.2rem; font-weight: 600;")
+  ),
+  showcase = fa("leaf", height = "3em", prefer_type = "regular"),
+  showcase_layout = "left center",
+  theme = value_box_theme(
+    fg = "#FFFFFF",
+    bg = "#73a373"
+  ),
+  class = "shadow-sm rounded-3"
+)
+
+
+```
+
+```{r}
+#| expandable: false
+
+# value_box(
+#         # title = div(style = "font-size: 24px; text-align: center;", "Total cases"),
+#         title="Women (%)",
+#         value = div(style = "font-size: 60px;", scales::percent(female_perc)), #scales::comma(total_cases),
+#         showcase = fontawesome::fa("venus",height = "4em",prefer_type = "regular"),#bs_icon("hospital"),
+#         full_screen = TRUE,
+#         showcase_layout = "left center", # "left center", "top right", or "bottom"
+#         theme = value_box_theme(fg = "#F7CACA", bg = "#BF1932"),
+#         class = "border" # "blue", "purple", "pink", "red", "orange", "yellow", "green", "teal", and "cyan".
+# )
+
+card(
+  full_screen = TRUE,
+  style = "background-color: #c1232b; color: #f6edbd;", #  height: 400px;
+  sex_pie  # Use output with full height
+)
+
+
+
+```
+
+## Row {height="80%"}
+
+### Column {.tabset width="50%"}
+
+```{r}
+#| message: false
+#| show: false
+#| include: false
+
+## | title: Cases distribution in 🇳🇬 by State
+
+plot_map_lgd_local<- function(data_in){
+        
+        # data_informed<- data_in|>dplyr::filter(!is.na(cases)&!is.na(controls))
+        tilesURL1<-"https://tiles.arcgis.com/tiles/5T5nSi527N4F7luB/arcgis/rest/services/WHO_Polygon_Raster_Basemap/MapServer/tile/{z}/{y}/{x}" # no names
+        tilesURL2<-"https://tiles.arcgis.com/tiles/5T5nSi527N4F7luB/arcgis/rest/services/WHO_Polygon_Raster_Disputed_Areas_and_Borders/MapServer/tile/{z}/{y}/{x}"
+        tilesURL3<-"https://tiles.arcgis.com/tiles/5T5nSi527N4F7luB/arcgis/rest/services/WHO_Point_Raster_Basemap/MapServer/tile/{z}/{y}/{x}" # no names
+        tilesURL4<- "https://tiles.arcgis.com/tiles/5T5nSi527N4F7luB/arcgis/rest/services/WHO_Polygon_Basemap_Disputed_Areas_and_Borders_VTP/VectorTileServer"
+        mylon<- mean(countryref[countryref$adm1_code=="NGA-2871",]$centroid.lon)
+        mylat<- mean(countryref[countryref$adm1_code=="NGA-2871",]$centroid.lat)
+        
+        # contributors_range <- range(c(data_in$contributors), na.rm = TRUE) 
+        # contributors_colors <- c("white",  "#a5c5ff", "#8badfe", "#7396ee", "#5b82d8", "#436ec1", "#265bab")
+        # bins_contributors <- c(0, seq(1, to = contributors_range[2], length = length(contributors_colors)))
+        # cv_pal_contributors <- colorBin(palette = contributors_colors, domain = data_in$contributors, bins = bins_contributors, na.color = "transparent")
+        
+        
+        case_range <- range(c(data_in$cases,data_in$controls), na.rm = TRUE) 
+        cases_colors <- c("white", "#bfddff","#FFFFBF", "#FEE08B","#FDAE61","#F46D43","#D53E4F")
+        bins_case <- c(0, seq(1, to = case_range[2]+1, length = length(cases_colors)))
+        cv_pal_case <- colorBin(palette = cases_colors, domain = c(data_in$cases,data_in$controls), bins = bins_case, na.color = "transparent")
+        
+        
+        
+        leaflet(data_in,
+                options = leaflet::leafletOptions(attributionControl=T, maxZoom = 9, zoomSnap = 0.1, zoomDelta = 0.1)) %>% 
+                addMapPane("tiles1", zIndex = 410) %>%  # Level 1: bottom
+                addMapPane("tiles2", zIndex = 430) %>%          # Level 3: top
+                addMapPane("tiles3", zIndex = 440) %>%          # Level 4:
+                addMapPane("tiles4", zIndex = 450) %>%          # Level 4:
+                addMapPane("tiles5", zIndex = 460) %>%
+                addMapPane("polygons", zIndex = 420) %>%  
+                addMapPane("markers_pane", zIndex = 470) %>%
+                # leaflet::addTiles(tilesURL1,options  = tileOptions(opacity=1,weight = 1,pane = "tiles1", noWrap = F))|>
+                addTiles(urlTemplate = "", attribution = "The designations employed and the presentation of the material in this publication do not imply the expression of any opinion whatsoever on the part of WHO concerning the legal status of any country, territory, city or area or of its authorities, or concerning the delimitation of its frontiers or boundaries. Dotted and dashed lines on maps represent approximate border lines for which there may not yet be full agreement.",
+                         options  = tileOptions(pane = "tiles1", noWrap = T))|>
+                # leaflet::addTiles(tilesURL2,options = tileOptions(transparent=F,weight = 1,color = "#9c9c9c",pane = "tiles3", noWrap = F) ) |>
+                # addPolylines(data = spatialborder,dashArray = (1),color = "white",weight=1, options = pathOptions(pane = "tiles4"))|>
+                # addPolylines(data = spatialborder,dashArray = (3),weight=1, color = "#9c9c9c",options = pathOptions(pane = "tiles5"))|>
+                setView(lng = mylon, lat = mylat, zoom = 8)|>  # Adjust lng, lat, and zoom as needed
+                addTiles(options  = tileOptions(opacity=1,weight = 1,pane = "tiles1", noWrap = F)) %>%
+                # leaflet::fitBounds(~-100,-60,~60,70) %>%
+                # addProviderTiles(providers$Stadia.StamenTerrain) |>
+                # addProviderTiles(providers$CyclOSM) |>
+        # addProviderTiles(providers$Esri.NatGeoWorldMap) |>
+           # addProviderTiles(providers$Esri.WorldStreetMap) |>
+                # addProviderTiles(providers$OpenStreetMap.Mapnik)|>
+                addLayersControl(
+                        position = "topright",
+                        # baseGroups = c("Cases","Contributors"),
+                        baseGroups = c("Cases","Controls"),
+                        
+                        options = layersControlOptions(collapsed = FALSE)
+                ) %>%
+                hideGroup("Controls") %>%
+                addScaleBar(
+                        position = c("topleft"),
+                        options = scaleBarOptions(
+                                maxWidth = 100,
+                                metric = TRUE,
+                                imperial = TRUE,
+                                updateWhenIdle = TRUE)
+                ) %>%
+                
+                addPolygons(
+                        fillColor = ~cv_pal_case(cases),
+                        color = "#636363",
+                        weight = 1,
+                        opacity = 1,
+                        fillOpacity = 0.8,
+                        group = "Cases",
+                        # popup = ~paste(adm2_viz_name, ": ", cases, " case(s)"),
+                        popup = ~sprintf(  "<div style='font-size:14px; color:#61a0a8; font-family:Arial, sans-serif;'>
+                                           <strong>%s </strong><br/>Case(s): %g<br/>Control(s): %g<br/></div>", adm2_viz_name, cases, controls) %>% lapply(htmltools::HTML),
+
+                        options = pathOptions(pane = "polygons")
+                ) |>
+                                addPolygons(
+                        fillColor = ~cv_pal_case(controls),
+                        color = "#636363",
+                        weight = 1,
+                        opacity = 1,
+                        fillOpacity = 0.8,
+                        group = "Controls",
+                        # popup = ~paste(adm2_viz_name, ": ", cases, " case(s)"),
+                        popup = ~sprintf(  "<div style='font-size:14px; color:#61a0a8; font-family:Arial, sans-serif;'>
+                                           <strong>%s </strong><br/>Case(s): %g<br/>Control(s): %g<br/></div>", adm2_viz_name, cases, controls) %>% lapply(htmltools::HTML),
+
+                        options = pathOptions(pane = "polygons")
+                ) |>
+                # addPolygons(
+                #         fillColor = ~cv_pal_contributors(contributors),
+                #         color = "#BDBDBD",
+                #         weight = 1,
+                #         opacity = 1,
+                #         fillOpacity = 0.8,
+                #         group = "Contributors",
+                #         popup = ~paste(adm0_viz_name, ": ", contributors, " contributor(s)"),
+                #         options = pathOptions(pane = "polygons")
+                # ) |>
+                # Add legends, initially hidden
+                addLegend("bottomright", 
+                          pal = cv_pal_case, 
+                          values = ~cases, 
+                          title = "Reported cases", 
+                          opacity = 1, 
+                          group = "Cases",
+                          labFormat = labelFormat(digits = 0))|>
+                  addLegend("bottomright", 
+                          pal = cv_pal_case, 
+                          values = ~controls, 
+                          title = "Controls", 
+                          opacity = 1, 
+                          group = "Controls",
+                          labFormat = labelFormat(digits = 0))|>
+                htmlwidgets::onRender("
+          function(el, x) {
+            function waitForLegends(callback) {
+              var checkExist = setInterval(function() {
+                var legends = el.getElementsByClassName('legend');
+                if (legends.length >= 2) {
+                  clearInterval(checkExist);
+                  callback(legends);
+                }
+              }, 100); // check every 100ms
+            }
+
+            waitForLegends(function(legends) {
+              var casesLegend = legends[1];
+              var controlsLegend = legends[0];
+              controlsLegend.style.display = 'none';
+              this.on('baselayerchange', function(e) {
+                if (e.name === 'Cases') {
+                  casesLegend.style.display = 'block';
+                  controlsLegend.style.display = 'none';
+                }else if (e.name === 'Controls') {
+                  casesLegend.style.display = 'none';
+                  controlsLegend.style.display = 'block';
+                }
+              });
+            }.bind(this));
+          }
+        ")
+        
+}
+
+plot_map_lgd_state<- function(data_in){
+        
+        # data_informed<- data_in|>dplyr::filter(!is.na(cases)&!is.na(controls))
+        tilesURL1<-"https://tiles.arcgis.com/tiles/5T5nSi527N4F7luB/arcgis/rest/services/WHO_Polygon_Raster_Basemap/MapServer/tile/{z}/{y}/{x}" # no names
+        tilesURL2<-"https://tiles.arcgis.com/tiles/5T5nSi527N4F7luB/arcgis/rest/services/WHO_Polygon_Raster_Disputed_Areas_and_Borders/MapServer/tile/{z}/{y}/{x}"
+        tilesURL3<-"https://tiles.arcgis.com/tiles/5T5nSi527N4F7luB/arcgis/rest/services/WHO_Point_Raster_Basemap/MapServer/tile/{z}/{y}/{x}" # no names
+        tilesURL4<- "https://tiles.arcgis.com/tiles/5T5nSi527N4F7luB/arcgis/rest/services/WHO_Polygon_Basemap_Disputed_Areas_and_Borders_VTP/VectorTileServer"
+        mylon<- mean(countryref[countryref$adm1_code=="NGA-2871",]$centroid.lon)
+        mylat<- mean(countryref[countryref$adm1_code=="NGA-2871",]$centroid.lat)
+        
+        # contributors_range <- range(c(data_in$contributors), na.rm = TRUE) 
+        # contributors_colors <- c("white",  "#a5c5ff", "#8badfe", "#7396ee", "#5b82d8", "#436ec1", "#265bab")
+        # bins_contributors <- c(0, seq(1, to = contributors_range[2], length = length(contributors_colors)))
+        # cv_pal_contributors <- colorBin(palette = contributors_colors, domain = data_in$contributors, bins = bins_contributors, na.color = "transparent")
+        
+        
+        case_range <- range(c(data_in$cases,data_in$controls), na.rm = TRUE) 
+        cases_colors <- c("white", "#bfddff","#FFFFBF", "#FEE08B","#FDAE61","#F46D43","#D53E4F")
+        bins_case <- c(0, seq(1, to = case_range[2]+1, length = length(cases_colors)))
+        cv_pal_case <- colorBin(palette = cases_colors, domain = c(data_in$cases,data_in$controls), bins = bins_case, na.color = "transparent")
+        
+        
+        
+        leaflet(data_in,
+                options = leaflet::leafletOptions(attributionControl=T, maxZoom = 9, zoomSnap = 0.1, zoomDelta = 0.1)) %>% 
+                addMapPane("tiles1", zIndex = 410) %>%  # Level 1: bottom
+                addMapPane("tiles2", zIndex = 430) %>%          # Level 3: top
+                addMapPane("tiles3", zIndex = 440) %>%          # Level 4:
+                addMapPane("tiles4", zIndex = 450) %>%          # Level 4:
+                addMapPane("tiles5", zIndex = 460) %>%
+                addMapPane("polygons", zIndex = 420) %>%  
+                addMapPane("markers_pane", zIndex = 470) %>%
+                # leaflet::addTiles(tilesURL1,options  = tileOptions(opacity=1,weight = 1,pane = "tiles1", noWrap = F))|>
+                addTiles(urlTemplate = "", attribution = "The designations employed and the presentation of the material in this publication do not imply the expression of any opinion whatsoever on the part of WHO concerning the legal status of any country, territory, city or area or of its authorities, or concerning the delimitation of its frontiers or boundaries. Dotted and dashed lines on maps represent approximate border lines for which there may not yet be full agreement.",
+                         options  = tileOptions(pane = "tiles1", noWrap = T))|>
+                # leaflet::addTiles(tilesURL2,options = tileOptions(transparent=F,weight = 1,color = "#9c9c9c",pane = "tiles3", noWrap = F) ) |>
+                # addPolylines(data = spatialborder,dashArray = (1),color = "white",weight=1, options = pathOptions(pane = "tiles4"))|>
+                # addPolylines(data = spatialborder,dashArray = (3),weight=1, color = "#9c9c9c",options = pathOptions(pane = "tiles5"))|>
+                setView(lng = mylon, lat = mylat, zoom = 7)|>  # Adjust lng, lat, and zoom as needed
+                addTiles(options  = tileOptions(opacity=1,weight = 1,pane = "tiles1", noWrap = F)) %>%
+                # leaflet::fitBounds(~-100,-60,~60,70) %>%
+                # addProviderTiles(providers$Stadia.StamenTerrain) |>
+                # addProviderTiles(providers$CyclOSM) |>
+        # addProviderTiles(providers$Esri.NatGeoWorldMap) |>
+           # addProviderTiles(providers$Esri.WorldStreetMap) |>
+                # addProviderTiles(providers$OpenStreetMap.Mapnik)|>
+                addLayersControl(
+                        position = "topright",
+                        # baseGroups = c("Cases","Contributors"),
+                        baseGroups = c("Cases","Controls"),
+                        
+                        options = layersControlOptions(collapsed = FALSE)
+                ) %>%
+                hideGroup("Controls") %>%
+                addScaleBar(
+                        position = c("topleft"),
+                        options = scaleBarOptions(
+                                maxWidth = 100,
+                                metric = TRUE,
+                                imperial = TRUE,
+                                updateWhenIdle = TRUE)
+                ) %>%
+                
+                addPolygons(
+                        fillColor = ~cv_pal_case(cases),
+                        color = "#636363",
+                        weight = 1,
+                        opacity = 1,
+                        fillOpacity = 0.8,
+                        group = "Cases",
+                        # popup = ~paste(adm2_viz_name, ": ", cases, " case(s)"),
+                        popup = ~sprintf(  "<div style='font-size:14px; color:#61a0a8; font-family:Arial, sans-serif;'>
+                                           <strong>%s </strong><br/>Case(s): %g<br/>Control(s): %g<br/></div>", adm1_viz_name, cases, controls) %>% lapply(htmltools::HTML),
+
+                        options = pathOptions(pane = "polygons")
+                ) |>
+                                addPolygons(
+                        fillColor = ~cv_pal_case(controls),
+                        color = "#636363",
+                        weight = 1,
+                        opacity = 1,
+                        fillOpacity = 0.8,
+                        group = "Controls",
+                        # popup = ~paste(adm2_viz_name, ": ", cases, " case(s)"),
+                        popup = ~sprintf(  "<div style='font-size:14px; color:#61a0a8; font-family:Arial, sans-serif;'>
+                                           <strong>%s </strong><br/>Case(s): %g<br/>Control(s): %g<br/></div>", adm1_viz_name, cases, controls) %>% lapply(htmltools::HTML),
+
+                        options = pathOptions(pane = "polygons")
+                ) |>
+                # addPolygons(
+                #         fillColor = ~cv_pal_contributors(contributors),
+                #         color = "#BDBDBD",
+                #         weight = 1,
+                #         opacity = 1,
+                #         fillOpacity = 0.8,
+                #         group = "Contributors",
+                #         popup = ~paste(adm0_viz_name, ": ", contributors, " contributor(s)"),
+                #         options = pathOptions(pane = "polygons")
+                # ) |>
+                # Add legends, initially hidden
+                addLegend("bottomright", 
+                          pal = cv_pal_case, 
+                          values = ~cases, 
+                          title = "Reported cases", 
+                          opacity = 1, 
+                          group = "Cases",
+                          labFormat = labelFormat(digits = 0))|>
+                  addLegend("bottomright", 
+                          pal = cv_pal_case, 
+                          values = ~controls, 
+                          title = "Controls", 
+                          opacity = 1, 
+                          group = "Controls",
+                          labFormat = labelFormat(digits = 0))|>
+                htmlwidgets::onRender("
+          function(el, x) {
+            function waitForLegends(callback) {
+              var checkExist = setInterval(function() {
+                var legends = el.getElementsByClassName('legend');
+                if (legends.length >= 2) {
+                  clearInterval(checkExist);
+                  callback(legends);
+                }
+              }, 100); // check every 100ms
+            }
+
+            waitForLegends(function(legends) {
+              var casesLegend = legends[1];
+              var controlsLegend = legends[0];
+              controlsLegend.style.display = 'none';
+              this.on('baselayerchange', function(e) {
+                if (e.name === 'Cases') {
+                  casesLegend.style.display = 'block';
+                  controlsLegend.style.display = 'none';
+                }else if (e.name === 'Controls') {
+                  casesLegend.style.display = 'none';
+                  controlsLegend.style.display = 'block';
+                }
+              });
+            }.bind(this));
+          }
+        ")
+        
+}
+
+
+# LOCAL
+data_informed<- data_cc_sf|>dplyr::filter(!is.na(cases)&!is.na(controls))
+data_cc_sf2<- data_cc_sf[data_cc_sf$adm1_name%in%data_informed$adm1_name,]
+data_cc_sf2$cases[is.na(data_cc_sf2$cases)]<- 0
+data_cc_sf2$controls[is.na(data_cc_sf2$controls)]<- 0
+
+
+
+
+
+# STATE
+data_informed_state<- data_cc_sf_state|>dplyr::filter(!is.na(cases)&!is.na(controls))
+data_cc_sf_state2<- data_cc_sf_state[data_cc_sf_state$adm1_name%in%data_informed_state$adm1_name,]
+# data_cc_sf2<- data_cc_sf
+data_cc_sf_state2$cases[is.na(data_cc_sf_state2$cases)]<- 0
+data_cc_sf_state2$controls[is.na(data_cc_sf_state2$controls)]<- 0
+
+# plot_map_lgd_state(data_cc_sf_state2)
+
+```
+
+```{r}
+#| title: Cases distributionby Province in Sokoto,  🇳🇬 
+
+plot_map_lgd_local(data_cc_sf2)
+
+```
+
+### Column {.tabset width="50%"}
+
+```{r}
+#| title: 📈 Cases per week and sex
+#| out.width: "100%"
+#| fig.align: "center"
+
+
+# library(htmltools)
+# library(sparkline)
+# library(plotly)
+# library(bslib)
+# library(bsicons)
+# 
+# # Function to create a static value box in RQuarto with sparklines
+# valueBoxQuarto <- function(value, title, sparkobj = NULL, subtitle, 
+#                            info = NULL, icon = NULL, color = "#3498db", width = 4, href = NULL) {
+#   
+#   info_icon <- if (!is.null(info)) {
+#     tags$small(
+#       tags$i(class = "fa fa-info-circle fa-lg",
+#              title = info,
+#              `data-toggle` = "tooltip",
+#              style = "color: rgba(255, 255, 255, 0.75);"),
+#       class = "float-right"
+#     )
+#   } else {
+#     NULL
+#   }
+#   
+#   boxContent <- div(
+#     class = "value-box",
+#     style = paste0("background-color: ", color, "; padding: 15px; 
+#                     border-radius: 8px; color: white; text-align: center;"),
+#     div(
+#       class = "inner",
+#       tags$small(title),
+#       if (!is.null(sparkobj)) info_icon,
+#       h3(value, style = "margin: 10px 0; font-size: 32px;"),
+#       if (!is.null(sparkobj)) div(sparkobj, style = "margin-top: 50px;"),
+#       p(subtitle, style = "font-size: 14px; opacity: 0.8;")
+#     ),
+#     if (!is.null(icon)) div(class = "icon", icon, style = "font-size: 30px; margin-top: 10px;")
+#   )
+#   
+#   if (!is.null(href)) {
+#     boxContent <- a(href = href, boxContent, style = "text-decoration: none;")
+#   }
+#   
+#   div(
+#     # class = paste0("col-sm-", width), 
+#     boxContent
+#   )
+# }
+# 
+# sparkline <- plot_ly(data_time_complete) %>%
+#   add_lines(
+#     x = ~date, y = ~count,
+#     color = I("white"), span = I(1),
+#     fill = 'tozeroy', alpha = 0.2
+#   ) %>%
+#   layout(
+#     xaxis = list(visible = F, showgrid = F, title = ""),
+#     yaxis = list(visible = F, showgrid = F, title = ""),
+#     hovermode = "x",
+#     margin = list(t = 0, r = 0, l = 0, b = 0),
+#     font = list(color = "white"),
+#     paper_bgcolor = "transparent",
+#     plot_bgcolor = "transparent"
+#   ) %>%
+#   config(displayModeBar = F) %>%
+#   htmlwidgets::onRender(
+#     "function(el) {
+#       el.closest('.bslib-value-box')
+#         .addEventListener('bslib.card', function(ev) {
+#           Plotly.relayout(el, {'xaxis.visible': ev.detail.fullScreen});
+#         })
+#     }"
+#   )
+# 
+# # Example Usage
+# valueBoxQuarto(total_cases, "Total Cases", sparkobj = sparkline, 
+#                subtitle = "Daily report", 
+#                info = "Cases reported", color = "#436ec1")
+# 
+# 
+# data_sex_age|>
+#   ggplot(aes(x = week_start, y = count_male_female, group = 1)) +
+#   geom_line(linewidth = 2, color = "#0e263560") +
+#   geom_point(size = 3, color = "#0e2635") +
+#   geom_point(size = 6, color = "#0e2635", shape = "circle open") +
+#   labs(x = NULL) +
+#   scale_y_continuous(
+#     "Cases",
+#     # sec.axis = sec_axis(~ . / total_cases, name = "Proportion", labels = label_percent())
+#   )
+
+# plt1<- data_sex|>
+# dplyr::select(week_start,count_male,count_female)|>
+#         pivot_longer(-week_start)|>
+#         dplyr::mutate(name=str_split(name,"_",simplify = T)[,2] )|>
+#   ggplot(aes(x = week_start, y = value, color = name)) +
+#   geom_line(linewidth = 2) +
+#   geom_point(size = 3) +
+#         scale_color_manual(values = pal_vintage)+
+#   geom_point(size = 6, shape = "circle open") +
+#   labs(x = NULL) +
+#   scale_y_continuous(
+#     "Cases",
+#     # sec.axis = sec_axis(~ . / total_cases, name = "Proportion", labels = label_percent())
+#   )
+
+plot_data <- data_sex |>
+  dplyr::select(week_start, count_male, count_female) |>
+  pivot_longer(-week_start) |>
+  dplyr::mutate(name = str_split(name, "_", simplify = TRUE)[, 2])
+plot_ly(data = plot_data,
+        x = ~week_start,
+        y = ~value,
+        color = ~name,
+        colors = c("#e88471",  "#61a0a8"),
+        type = 'scatter',
+        mode = 'lines+markers',
+        marker = list(size = 12, symbol = 'circle-open'),
+        line = list(width = 5)) %>%
+  layout(
+    yaxis = list(title = "Cases"),
+    xaxis = list(title = ""),
+    legend = list(title = list(text = "Sex"))
+  )%>% 
+        layout(autosize = TRUE)
+
+```
+
+```{r}
+#| title: 📈 Cases vs Controls per week
+#| out.width: "100%"
+#| fig.align: "center"
+
+
+data_sex_cc<- data_cc|>
+  dplyr::group_by(cohort,week = lubridate::floor_date(date_hosp_admit, "week"))%>%
+  dplyr::mutate(week_start = floor_date(date_hosp_admit, "week", 1)) %>%
+  dplyr::filter(!is.na(Sex)) %>%
+  # filter(week_start > lubridate::ymd("2022-05-01")) %>%
+  dplyr::filter(!is.na(week_start)) %>%
+  dplyr::group_by(week_start) %>%
+  dplyr::summarise(
+    count_controls = sum(cohort %in% "controls"),
+    count_cases = sum(cohort %in% "cases"),
+    
+    count_total = n(),
+    prop_cases = sum(cohort %in% "cases") / n()
+  )%>%dplyr::ungroup()
+
+plot_data_cc <- data_sex_cc |>
+  dplyr::select(week_start, count_cases, count_controls) |>
+  pivot_longer(-week_start) |>
+  dplyr::mutate(name = str_split(name, "_", simplify = TRUE)[, 2])
+plot_ly(data = plot_data_cc,
+        x = ~week_start,
+        y = ~value,
+        color = ~name,
+        colors = c("#e88471",  "#3a7c89"),
+        type = 'scatter',
+        mode = 'lines+markers',
+        marker = list(size = 12, symbol = 'circle-open'),
+        line = list(width = 5)) %>%
+  layout(
+    yaxis = list(title = "Cases"),
+    xaxis = list(title = ""),
+    legend = list(title = list(text = "Sex"))
+  )%>% 
+        layout(autosize = TRUE)
+
+```
+
+# Case description {orientation="columns"}
+
+## Column {width="70%"}
+
+### Row {.tabset height="40%"}
+
+```{r}
+#| title: Age and Sex Distribution
+#| fig.width: 8
+#| fig.height: 4
+#| fig.asp: NULL
+
+# 
+# data_cases|>
+#                         dplyr::filter(!age.factor=="Unknown")|> # excluding those with age==98
+#                         sex_age_fun()|>
+#                         dplyr::filter(!is.na(`Age group`))|>
+#                         dplyr::filter(!is.na(Sex))|>
+#                         dplyr::summarise(n=n(),.by=c(`Age group`,Sex))|>spread(Sex,n)|>
+#                         ungroup()|>
+#                         dplyr::mutate(Female=-Female)|>
+#                         # group_by(Sex)|>
+#                         e_chart(`Age group`)|>
+#                         e_bar(Female,stack = "grp",color = "#e88471")|>
+#                         e_bar(Male,stack = "grp", color = "#61a0a8")|>
+#                         e_flip_coords()|>
+#                         e_y_axis(nameLocation = 'middle',position="left",
+#                                  nameTextStyle = list(fontWeight = 'bold',fontSize = 16),nameGap = 65,
+#                                  name = "Age groups"#, max = max_cases
+#                         ) %>%
+#                         e_x_axis(nameLocation = 'middle',nameTextStyle = list(fontWeight = 'bold',fontSize = 16),nameGap = 25,
+#                                  name = "Number of cases",
+#                                  axisLabel = list(show = TRUE, formatter = htmlwidgets::JS(
+#                                          'function(value){return Math.abs(value);}'))) |>
+#                         e_tooltip(trigger = "item",
+#                                   # formatter = e_tooltip_item_formatter("percent"),
+#                                   backgroundColor = "rgba(255,255,255,0.7)")|>
+# 
+#                         # e_title("Age and sex\ndistribution")|>
+#                         e_grid(left = "20%", bottom = "90",top="80",right="10%")|>
+#                         e_toolbox_feature(feature = c("saveAsImage"))
+
+
+
+pal_vintage=c("#d87c7c","#919e8b","#d7ab82","#6e7074","#61a0a8","#efa18d","#787464","#cc7e63","#724e58","#4b565b")
+pal_vintage=c("#BF616A","#5E81AC","#d7ab82","#6e7074","#61a0a8","#efa18d","#787464","#cc7e63","#724e58","#4b565b")
+mirror_cases<-  data_cc|>
+        dplyr::filter(cohort=="cases")|>
+        dplyr::filter(!age.factor=="Unknown")|> # excluding those with age==98
+        # sex_age_fun()|>
+        dplyr::filter(!is.na(`Age`))|>
+        dplyr::filter(!is.na(Sex))|>
+        dplyr::filter(Sex%in%c("Male","Female"))|>
+                dplyr::summarise(n=n(),.by=c(`Age`,Sex))|>
+                dplyr::mutate(n = ifelse(Sex == "Female", n * -1, n)) %>%
+        ungroup()|>
+        dplyr::mutate(scale_factor = max(abs(n), na.rm = TRUE) * 0.07)|>
+
+        ggplot(aes(x = `Age`, y = n, fill = Sex)) +
+        geom_col() +
+        geom_text(aes(label = ifelse(n==0,NA,abs(n))),  # Display absolute value
+                  position = position_stack(vjust = 0.5),  # Center inside the bars
+                  size = 5, color = "white") +
+        coord_flip() +  # Flip for better readability
+        labs(title = "A. Cases",
+             y = "Count", x = "") +
+        theme_unhcr() +
+        scale_fill_manual(values = c("Female" = "#e88471", "Male" = "#61a0a8"))+
+        scale_y_continuous(
+                labels = abs,
+                expand = c(0, 0)    # remove vertical padding
+        )+
+        scale_x_discrete(#labels = abs, #label_percent(),
+                           expand = c(0, 0)    # remove horizontal padding
+        )+
+        theme(legend.position = "right",
+              # aspect.ratio = 0.5,
+              axis.ticks = element_blank(),
+              axis.text.y = element_blank(),
+              axis.title = element_blank()
+              # panel.border = element_blank(),
+              # panel.grid = element_blank(),
+              # panel.background = element_rect(fill = "white")
+        )
+
+
+mirror_controls<- data_cc|>
+        dplyr::filter(cohort=="controls")|>
+        dplyr::filter(!age.factor=="Unknown")|> # excluding those with age==98
+        # sex_age_fun()|>
+        dplyr::filter(!is.na(`Age`))|>
+        dplyr::filter(!is.na(Sex))|>
+        dplyr::filter(Sex%in%c("Male","Female"))|>
+                dplyr::summarise(n=n(),.by=c(`Age`,Sex))|>
+                dplyr::mutate(n = ifelse(Sex == "Female", n * -1, n)) %>%
+        ungroup()|>
+        dplyr::mutate(scale_factor = max(abs(n), na.rm = TRUE) * 0.07)|>
+
+        ggplot(aes(x = `Age`, y = n, fill = Sex)) +
+        geom_col() +
+        geom_text(aes(label = ifelse(n==0,NA,abs(n))),  # Display absolute value
+                  position = position_stack(vjust = 0.5),  # Center inside the bars
+                  size = 5, color = "white") +
+        coord_flip() +  # Flip for better readability
+        labs(title = "B. Controls",
+             y = "Count", x = "") +
+        theme_unhcr() +
+        scale_fill_manual(values = c("Female" = "#e88471", "Male" = "#61a0a8"))+
+        scale_y_continuous(
+                labels = abs,
+                expand = c(0, 0)    # remove vertical padding
+        )+
+        scale_x_discrete(#labels = abs, #label_percent(),
+                           expand = c(0, 0)    # remove horizontal padding
+        )+
+        theme(legend.position = "right",
+              axis.ticks = element_blank(),
+              axis.text.y = element_blank(),
+              axis.title = element_blank()
+              # aspect.ratio = 1.5
+              # panel.border = element_blank(),
+              # panel.grid = element_blank(),
+              # panel.background = element_rect(fill = "white")
+        )#+ coord_fixed(ratio = 0.5)         # height/width = 0.5 (taller)
+
+
+# patchwork::wrap_plots(
+#   mirror_cases,
+#   mirror_controls,
+#   ncol = 1,
+#   guides = "collect"
+# ) +
+#   plot_layout(guides = "collect")&
+#   theme(legend.position = "right")
+
+
+wrap_plots(mirror_cases, mirror_controls, ncol = 1) +
+  plot_layout(guides = "collect",
+                 widths = c(1),
+              heights = c(2, 2))&
+  theme(legend.position = "right",
+       plot.margin = margin(0, 0, 0, 0),
+       panel.spacing = unit(0, "pt"))
+```
+
+```{r}
+#| title: Digestive Symptoms by Age
+#| fig.width: 10
+#| fig.height: 4
+#| fig.asp: NULL
+
+sx_data<- data_cc |>
+        dplyr::filter(cohort=="cases")|>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> 
+        # dplyr::select("country","record_id",starts_with("adm73")&!contains("factor"))|>sjlabelled::label_to_colnames()|>
+        dplyr::select("record_id",contains("sx_vomit"),contains("sx_diarrhoea"),contains("sx_fever"))|>
+                dplyr::select(!contains("factor"))
+# Step 1: Extract symptoms dynamically (prevalence columns only)
+symptoms <- names(sx_data)[grepl("^sx_[a-z]+$", names(sx_data))]  # Only prevalence columns
+
+# Step 2: Reshape the prevalence data separately
+
+
+mirror_cases2 <-  data_cc |>
+        dplyr::filter(cohort=="cases")|>
+  dplyr::select(record_id, Sex,all_of(symptoms)) |>
+         sjlabelled::label_to_colnames()|>
+        unlabel()|> dplyr::mutate(across(-c(`Record ID`,Sex),to_yn_num))|>
+        pivot_longer(cols = -c(`Record ID`,Sex), names_to = "symptoms", values_to = "count")|>
+        dplyr::summarise(prevalence=sum(count,na.rm=T),.by=c(Sex,symptoms))|>
+                dplyr::mutate(N=sum(prevalence),.by=symptoms)|>
+        dplyr::mutate(label=paste0(prevalence," / ",N))|>
+        ggplot(aes(x = prevalence, y = fct_rev(symptoms), fill = fct_rev(Sex))) +
+        geom_col(position = "fill", color = "white") +
+  geom_text(
+    aes(label = ifelse(prevalence == 0, NA, label)),
+    position = position_fill(vjust = 0.5),
+    color = "white", size = 5
+  ) +
+        theme_unhcr() +theme(legend.position = "right")+
+        scale_fill_manual(values=pal_vintage)+
+        scale_x_continuous(labels = label_percent()) +
+        labs(y = NULL, x = NULL, 
+             tag = "A. Cases",
+             fill = "Sex")
+
+
+age_groups=c("< 4 months", "4-11 months", "12-23 months",
+             "2-4 years", "5-9 years", "10-11 years",
+             "12-14 years", "≥ 15 years", "Unknown")
+
+
+# Step 2: Reshape the prevalence data separately
+mirror_cases2 <-  data_cc |>
+        dplyr::filter(cohort=="cases")|>
+        dplyr::select(record_id, age.factor,all_of(symptoms)) |>
+        sjlabelled::label_to_colnames()|>
+        unlabel()|> dplyr::mutate(across(-c(`Record ID`,age.factor),to_yn_num))|>
+        dplyr::mutate(age_group=case_when(age.factor%in%c("0-6 days", "7-27 days", "28-182 days", 
+"183-364 days", "1-4 years")~"< 5 years",
+                                          age.factor%in%c("5-9 years")~"5-9 years",
+age.factor%in%c("10-14 years")~"10-14 years",
+age.factor%in%c("15-19 years",
+"20-24 years", "25-29 years", "30-34 years", "35-39 years", "40-44 years",
+"45-49 years", "50-54 years", "55-59 years", "60-64 years", "65-69 years",
+"70-74 years", "75-79 years", "80-84 years", "85-89 years", "90-94 years",
+"95-99 years", "100+ years")~"≥ 15 years",
+                                          .default =age.factor ))|>
+        dplyr::select(-age.factor)|>
+        # dplyr::mutate(age_group=droplevels(age_group))|>
+        dplyr::mutate(age_group=factor(age_group,levels=c("< 5 years","5-9 years","10-14 years", 
+                                                          "Unknown")))|>dplyr::arrange(age_group)|>
+        pivot_longer(cols = -c(`Record ID`,age_group), names_to = "symptoms", values_to = "count")|>
+        dplyr::summarise(prevalence=sum(count,na.rm=T),.by=c(age_group,symptoms))|>
+                        dplyr::mutate(N=sum(prevalence),.by=symptoms)|>
+        dplyr::mutate(label=paste0(prevalence," / ",N))|>
+        ggplot(aes(x = prevalence, y = fct_rev(symptoms), fill = fct_rev(age_group))) +
+        geom_col(position = "fill", color = "white") +
+  geom_text(
+    aes(label = ifelse(prevalence == 0, NA, label)),
+    position = position_fill(vjust = 0.5),
+    color = "white", size = 5
+  ) +
+        theme_unhcr() +
+        scale_fill_manual(values=pal_vintage)+
+                labs(y = NULL, x = NULL, 
+             title = "A. Cases",
+             fill = "Age group")+
+        # scale_x_continuous(labels = label_percent()) +
+        scale_y_discrete(
+                # labels = abs,
+                expand = c(0, 0)    # remove vertical padding
+        )+
+        scale_x_continuous(labels = label_percent()
+                           # expand = c(0, 0)    # remove horizontal padding
+        )+
+
+        theme(legend.position = "right",
+              axis.ticks = element_blank(),
+              axis.text.y = element_blank(),
+              axis.title = element_blank()
+              # panel.border = element_blank(),
+              # panel.grid = element_blank(),
+              # panel.background = element_rect(fill = "white")
+        )
+
+
+
+mirror_controls2 <-  data_cc |>
+        dplyr::filter(cohort=="controls")|>
+        dplyr::select(record_id, age.factor,all_of(symptoms)) |>
+        sjlabelled::label_to_colnames()|>
+        unlabel()|> dplyr::mutate(across(-c(`Record ID`,age.factor),to_yn_num))|>
+        dplyr::mutate(age_group=case_when(age.factor%in%c("0-6 days", "7-27 days", "28-182 days", 
+"183-364 days", "1-4 years")~"< 5 years",
+                                          age.factor%in%c("5-9 years")~"5-9 years",
+age.factor%in%c("10-14 years")~"10-14 years",
+age.factor%in%c("15-19 years",
+"20-24 years", "25-29 years", "30-34 years", "35-39 years", "40-44 years",
+"45-49 years", "50-54 years", "55-59 years", "60-64 years", "65-69 years",
+"70-74 years", "75-79 years", "80-84 years", "85-89 years", "90-94 years",
+"95-99 years", "100+ years")~"≥ 15 years",
+                                          .default =age.factor ))|>
+        dplyr::select(-age.factor)|>
+        # dplyr::mutate(age_group=droplevels(age_group))|>
+        dplyr::mutate(age_group=factor(age_group,levels=c("< 5 years","5-9 years","10-14 years", 
+                                                          "Unknown")))|>dplyr::arrange(age_group)|>
+        pivot_longer(cols = -c(`Record ID`,age_group), names_to = "symptoms", values_to = "count")|>
+        dplyr::summarise(prevalence=sum(count,na.rm=T),.by=c(age_group,symptoms))|>
+                        dplyr::mutate(N=sum(prevalence),.by=symptoms)|>
+        dplyr::mutate(label=paste0(prevalence," / ",N))|>
+        ggplot(aes(x = prevalence, y = fct_rev(symptoms), fill = fct_rev(age_group))) +
+        geom_col(position = "fill", color = "white") +
+  geom_text(
+    aes(label = ifelse(prevalence == 0, NA, label)),
+    position = position_fill(vjust = 0.5),
+    color = "white", size = 5
+  ) +
+        theme_unhcr() +
+        scale_fill_manual(values=pal_vintage)+
+
+        labs(y = NULL, x = NULL, 
+             title = "B. Controls",
+             fill = "Age group")+
+        scale_y_discrete(
+                # labels = abs,
+                expand = c(0, 0)    # remove vertical padding
+        )+
+        scale_x_continuous(labels = label_percent()
+                           # expand = c(0, 0)    # remove horizontal padding
+        )+
+        
+        theme(legend.position = "right",
+              axis.ticks = element_blank(),
+              axis.text.y = element_blank(),
+              axis.title = element_blank()
+              # panel.border = element_blank(),
+              # panel.grid = element_blank(),
+              # panel.background = element_rect(fill = "white")
+        )
+ 
+ 
+# patchwork::wrap_plots(
+#   mirror_cases2,
+#   mirror_controls2,
+#   ncol = 1,
+#   guides = "collect"
+# ) +
+#   plot_layout(guides = "collect")&
+#   theme(legend.position = "right")
+
+wrap_plots(mirror_cases2, mirror_controls2, ncol = 1) +
+  plot_layout(
+    guides = "collect",
+    widths = c(1),
+    heights = c(1,1)
+  ) +
+  plot_layout(guides = "collect")&
+  theme(legend.position = "right",
+       plot.margin = margin(0, 0, 0, 0),
+       panel.spacing = unit(0, "pt"))
+```
+
+```{r}
+#| title: Digestive symptoms - Cases vs Controls
+
+
+
+ data_cc |>
+  dplyr::select(record_id, cohort,all_of(symptoms)) |>
+         sjlabelled::label_to_colnames()|>
+        unlabel()|> dplyr::mutate(across(-c(`Record ID`,cohort),to_yn_num))|>
+        pivot_longer(cols = -c(`Record ID`,cohort), names_to = "symptoms", values_to = "count")|>
+        dplyr::summarise(prevalence=sum(count,na.rm=T),.by=c(cohort,symptoms))|>
+                dplyr::mutate(N=sum(prevalence),.by=symptoms)|>
+        dplyr::mutate(label=paste0(prevalence," / ",N))|>
+        ggplot(aes(x = prevalence, y = fct_rev(symptoms), fill = fct_rev(cohort))) +
+        geom_col(position = "fill", color = "white") +
+  geom_text(
+    aes(label = ifelse(prevalence == 0, NA, label)),
+    position = position_fill(vjust = 0.5),
+    color = "white", size = 5
+  ) +
+        theme_unhcr() +theme(legend.position = "right")+
+        scale_fill_manual(values=pal_vintage)+
+        scale_x_continuous(labels = label_percent()) +
+        labs(y = NULL, x = NULL, fill = "cohort")
+
+```
+
+### Row {.tabset height="60%"}
+
+```{r}
+#| title:  Pyrrolizidine Alkaloid (PA) Levels - Cases vs Controls
+
+
+
+
+box_fun(data_cc, y_axis = alkaloid_level, x_axis = `cohort`, colors = c("#5E81AC","#BF616A"), add_pvalue = TRUE, add_title = F)|>
+        hc_exporting(enabled = TRUE)
+
+
+```
+
+```{r}
+
+
+library(dplyr)
+library(purrr)
+
+data_informed=data_cc |>
+        dplyr::filter(!is.na(alkaloid_level))|>
+        droplevels()
+
+
+summary_tbl <- data_informed %>%
+  dplyr::mutate(alkaloid_level = as.numeric(alkaloid_level)) %>%   # <-- FIX
+  dplyr::group_by(Age, cohort) %>%
+  dplyr::summarise(
+    n = n(),
+    mean = mean(alkaloid_level, na.rm = TRUE),
+    median = median(alkaloid_level, na.rm = TRUE),
+    sd = sd(alkaloid_level, na.rm = TRUE),
+    IQR = IQR(alkaloid_level, na.rm = TRUE),
+    min = min(alkaloid_level, na.rm = TRUE),
+    max = max(alkaloid_level, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+
+summary_tbl_wide <- summary_tbl %>%
+  tidyr::pivot_wider(
+    names_from = cohort,
+    values_from = c(n, mean, median, sd, IQR, min, max),
+    names_glue = "{cohort}_{.value}"
+  )
+# library(reactable)
+# 
+# reactable(
+#   summary_tbl_wide,
+#   searchable = TRUE,
+#   sortable = TRUE,
+#   pagination = TRUE,
+#   highlight = TRUE,
+#   striped = TRUE,
+#   defaultPageSize = 10,
+#   theme = reactablefmtr::cerulean()
+# )
+
+
+
+
+pvals_tbl <- data_informed %>%
+          dplyr::mutate(alkaloid_level = as.numeric(alkaloid_level)) %>%   # <-- FIX
+
+  group_by(Age) %>%
+  wilcox_test(alkaloid_level ~ cohort) %>%
+  adjust_pvalue(method = "BH") %>%   # optional FDR correction
+  mutate(p_label = signif(p, 3)) %>%
+  dplyr::select(Age, p_label)
+
+final_tbl <- summary_tbl %>%
+  pivot_wider(
+    names_from = cohort,
+    values_from = c(n, mean, median, sd, IQR, min, max),
+    names_glue = "{cohort}_{.value}"
+  ) %>%
+  left_join(pvals_tbl, by = "Age") %>%
+  arrange(Age)
+
+final_tbl_clean <- final_tbl %>%
+  mutate(
+    cases_mean_range   = glue("{round(cases_mean, 2)} ({round(cases_min, 2)}–{round(cases_max, 2)})"),
+    controls_mean_range = glue("{round(controls_mean, 2)} ({round(controls_min, 2)}–{round(controls_max, 2)})"),
+    
+    cases_median_iqr   = glue("{round(cases_median, 2)} ({round(cases_IQR, 2)})"),
+    controls_median_iqr = glue("{round(controls_median, 2)} ({round(controls_IQR, 2)})")
+  ) %>%
+  dplyr::select(
+    Age,
+    cases_n, controls_n,
+    cases_mean_range, controls_mean_range,
+    cases_median_iqr, controls_median_iqr,
+    p_label
+  )
+
+
+df_box <- data_informed |>
+  group_by(Age, cohort) |>
+  dplyr::summarize(
+    stats = list(as.numeric(fivenum(alkaloid_level))),
+    .groups = "drop"
+  ) |>
+  dplyr::mutate(
+    low = map_dbl(stats, 1),
+    q1  = map_dbl(stats, 2),
+    med = map_dbl(stats, 3),
+    q3  = map_dbl(stats, 4),
+    high= map_dbl(stats, 5)
+  )
+
+hc <- df_box |>
+  hchart(
+    "boxplot",
+    hcaes(
+      x = Age,
+      low = low, q1 = q1, median = med,
+      q3 = q3, high = high,
+      group = cohort
+    )
+  ) |>
+  hc_colors(c("#5E81AC", "#BF616A")) |>
+  hc_plotOptions(
+    boxplot = list(
+      fillColor = NULL,   # <- "NULL" makes Highcharts use the series color as fill
+      colorByPoint = FALSE
+    )
+  )
+
+nhanes_df=tibble(name=c("lead","cadmium"),
+                 mean=c(1.3,0.5),
+                 sd=c(0.04,0.01),
+                 unit=c("μg/dL","μg/dL"))
+
+
+# head(data_informed[,1:10])
+# head(data_cc_hm[,1:10])
+# data_informed|>dplyr::select(redcapID,pid,cohort,alkaloid_level)|>
+#         dplyr::left_join(data_cc_hm|>dplyr::select(-redcapID,-cohort),by="pid")
+
+data_cc_hm_long<- data_cc_hm|>
+        dplyr::select(redcapID,cohort,arsenic,cadmium,cobalt,chromium,manganese,lead)|>
+        pivot_longer(-c(redcapID,cohort))|>
+        dplyr::left_join(hm_refs,by="name")|>
+        dplyr::select(-heavymetals)|>
+        dplyr::mutate(label=paste0(str_to_title(name), " (",unit,")"))
+
+data_cc_hm_long<- data_cc_hm|>
+        dplyr::select(redcapID,cohort,arsenic,cadmium,cobalt,chromium,manganese,lead)|>
+        pivot_longer(-c(redcapID,cohort))|>
+        dplyr::left_join(hm_refs,by="name")|>
+        dplyr::select(-heavymetals)|>
+        dplyr::mutate(label=paste0(str_to_title(name), " (",unit,")"))|>
+        dplyr::filter(!value==292.05)
+# c("arsenic", "cadmium", "cobalt", "chromium", "manganese", "lead")
+
+
+# plot_hm_with_nhanes <- function(metal_name, data_cc, nhanes) {
+#     
+#     # Filter user data
+#     df <- data_cc %>% filter(name == metal_name)
+#     
+#     # Get NHANES ref values
+#     nh <- nhanes %>% filter(name == metal_name)
+#     if(nrow(nh) == 0) stop("Metal not present in NHANES reference table.")
+#     
+#     ref_mean <- nh$mean
+#     ref_sd   <- nh$sd
+#     
+#     ggplot(df, aes(x = cohort, y = value, fill = cohort)) +
+#         
+#         ## NHANES reference band
+#         geom_rect(aes(xmin = 0.5, xmax = Inf,
+#                       ymin = ref_mean - ref_sd,
+#                       ymax = ref_mean + ref_sd),
+#                   fill = "grey80", alpha = 0.45, inherit.aes = FALSE) +
+#         
+#         ## NHANES mean
+#         geom_hline(yintercept = ref_mean,
+#                    linetype = "dashed",
+#                    color = "black") +
+#         
+#         ## Your boxplots
+#         geom_boxplot(alpha = 0.85, width = 0.6) +
+#         
+#         ## Individual points
+#         geom_jitter(width = 0.15, alpha = 0.6, size = 1) +
+#         
+#         labs(
+#             title = unique(df$label),
+#             subtitle = "Cases vs Controls with NHANES reference band",
+#             y = unique(df$unit),
+#             x = ""
+#         ) +
+#         theme_minimal(base_size = 14) +
+#         theme(legend.position = "none")
+# }
+
+# plot_hm_with_nhanes("cadmium", data_cc_hm_long, nhanes_df)
+# plot_hm_with_nhanes("lead", data_cc_hm_long, nhanes_df)
+
+
+pvals <- data_cc_hm_long %>%
+  dplyr::group_by(name) %>%
+  dplyr::summarise(
+    p_raw = wilcox.test(value ~ cohort)$p.value
+  ) %>%
+  dplyr::mutate(p_adj = p.adjust(p_raw, method = "BH"))
+
+
+
+# p3<-box_fun_pval_cutoff_ref(
+#     data_cc_hm_long[data_cc_hm_long$name=="lead",],
+#     y_axis = value,
+#     x_axis = cohort,
+#     colors = c("#5E81AC","#BF616A"),
+#     add_pvalue = TRUE,
+#     add_title = TRUE,
+#     pvalues = pvals$p_adj[pvals$name == "lead"],
+#     cutoff = TRUE,
+#     
+#     ref_band = list(
+#         mean = 1.3,
+#         sd = 0.04,
+#         color = "#A3BE8C",
+#         opacity = 0.35
+#     )
+# ) %>% 
+#     hc_title(text = "Lead (µg/dL)") %>%
+#     hc_exporting(enabled = TRUE)
+
+p3<-box_fun_pval_cutoff_ref2(
+        data = data_cc_hm_long %>% filter(name == "lead"),
+        y_axis = value,
+        x_axis = cohort,
+        colors = c("#5E81AC","#BF616A","#A3BE8C"),  # add one for NHANES
+        add_pvalue = TRUE,
+        add_title = TRUE,
+        pvalues = pvals$p_adj[pvals$name == "lead"],
+        cutoff = TRUE,
+        nhanes = nhanes_df
+) %>%
+        hc_title(text = "Lead (µg/dL)") %>%
+        hc_exporting(enabled = TRUE)
+
+
+p2<-box_fun_pval_cutoff_ref2(
+        data = data_cc_hm_long %>% filter(name == "cadmium"),
+        y_axis = value,
+        x_axis = cohort,
+        colors = c("#5E81AC","#BF616A","#A3BE8C"),  # add one for NHANES
+        add_pvalue = TRUE,
+        add_title = TRUE,
+        pvalues = pvals$p_adj[pvals$name == "cadmium"],
+        cutoff = TRUE,
+        nhanes = nhanes_df
+) %>%
+        hc_title(text = "Cadmium (µg/dL)") %>%
+        hc_exporting(enabled = TRUE)
+
+# 
+# p2<-box_fun_pval_cutoff_ref(
+#     data_cc_hm_long[data_cc_hm_long$name=="cadmium",],
+#     y_axis = value,
+#     x_axis = cohort,
+#     colors = c("#5E81AC","#BF616A"),
+#     add_pvalue = TRUE,
+#     add_title = TRUE,
+#     pvalues = pvals$p_adj[pvals$name == "cadmium"],
+#     cutoff = TRUE,
+#     
+#     ref_band = list(
+#         mean = 0.05,
+#         sd = 0.01,
+#         color = "#A3BE8C",
+#         opacity = 0.35
+#     )
+# ) %>% 
+#     hc_title(text = "Cadmium (µg/dL)") %>%
+#     hc_exporting(enabled = TRUE)
+# 
+# p2
+
+p1<- box_fun_pval_cutoff(data_cc_hm_long[data_cc_hm_long$name=="arsenic",], y_axis = value, x_axis = `cohort`, colors = c("#5E81AC","#BF616A"), add_pvalue = TRUE, add_title = T,pvalues =pvals$p_adj[pvals$name == "arsenic"],cutoff = TRUE )|>
+        hc_title(text = "Arsenic (µg/L)")|>
+        hc_exporting(enabled = TRUE)
+
+
+# p2<- box_fun_pval_cutoff(data_cc_hm_long[data_cc_hm_long$name=="cadmium",], y_axis = value, x_axis = `cohort`, colors = c("#5E81AC","#BF616A"), add_pvalue = TRUE, pvalues = pvals$p_adj[pvals$name == "cadmium"], add_title = T,cutoff = TRUE )|>
+#         hc_title(text = "Cadmium (µg/L)")|>
+#         hc_exporting(enabled = TRUE)
+
+# p3<- box_fun_pval_cutoff(data_cc_hm_long[data_cc_hm_long$name=="lead",], y_axis = value, x_axis = `cohort`, colors = c("#5E81AC","#BF616A"), add_pvalue = TRUE, add_title = T,pvalues =pvals$p_adj[pvals$name == "lead"],cutoff = TRUE )|>
+#         hc_title(text = "Lead (µg/dL)")|>
+#         hc_exporting(enabled = TRUE)
+p4<- box_fun_pval_cutoff(data_cc_hm_long[data_cc_hm_long$name=="chromium",], y_axis = value, x_axis = `cohort`, colors = c("#5E81AC","#BF616A"), add_pvalue = TRUE, add_title = T,pvalues =pvals$p_adj[pvals$name == "chromium"],cutoff = TRUE )|>
+        hc_title(text = "Chromium (µg/L)")|>
+        hc_exporting(enabled = TRUE)
+
+# 
+# df_box_hm <- data_cc_hm_long |>
+#   group_by(label, cohort) |>
+#   dplyr::summarize(
+#     stats = list(as.numeric(fivenum(value))),
+#     .groups = "drop"
+#   ) |>
+#   dplyr::mutate(
+#     low = map_dbl(stats, 1),
+#     q1  = map_dbl(stats, 2),
+#     med = map_dbl(stats, 3),
+#     q3  = map_dbl(stats, 4),
+#     high= map_dbl(stats, 5)
+#   )
+# 
+# df_pvals <- data_cc_hm_long %>%
+#   dplyr::group_by(label) %>%
+#   dplyr::summarize(
+#     p = wilcox.test(value ~ cohort)$p.value,
+#     max_y = max(value, na.rm = TRUE),
+#     .groups = "drop"
+#   ) %>%
+#   dplyr::mutate(
+#     p_label = paste0("p = ", signif(p, 3)),
+#     y_pos = max_y * 1.15   # slightly above the boxplots
+#   )
+# labels_order <- df_box_hm |> pull(label) |> unique()
+# 
+# df_pvals <- df_pvals %>%
+#   mutate(
+#     label_pos = match(label, labels_order) - 1
+#   )
+# ann_list <- map2(df_pvals$label, df_pvals$p_label, ~ list(
+#   labels = list(
+#     list(
+#       point = list(
+#         xAxis = 0,
+#         yAxis = 0,
+#         x = which(unique(df_box_hm$label) == .x) - 1,  # position index
+#         y = df_pvals$y_pos[df_pvals$label == .x]
+#       ),
+#       text = .y,
+#       style = list(fontSize = "11px")
+#     )
+#   )
+# ))
+# pval_series <- list(
+#   type = "scatter",
+#   name = "p-values",
+#   data = map2(
+#     df_pvals$label_pos,
+#     df_pvals$y_pos,
+#     ~ list(x = .x, y = .y)
+#   ),
+#   dataLabels = list(
+#     enabled = TRUE,
+#     formatter = JS("function() { return this.point.customLabel; }"),
+#     style = list(fontSize = "11px", fontWeight = "bold")
+#   ),
+#   showInLegend = FALSE,
+#   marker = list(enabled = FALSE),
+#   customLabels = df_pvals$p_label
+# )
+# 
+# 
+# hc_hm <- df_box_hm %>%
+#   hchart(
+#     "boxplot",
+#     hcaes(
+#       x = label,
+#       low = low, q1 = q1, median = med,
+#       q3  = q3, high = high,
+#       group = cohort
+#     )
+#   ) %>%
+#   hc_colors(c("#5E81AC", "#BF616A")) %>%
+#   hc_plotOptions(
+#     boxplot = list(
+#       fillColor = NULL,
+#       colorByPoint = FALSE
+#     )
+#   ) %>%
+#   hc_annotations(ann_list)
+# 
+# 
+# hc_hm <- df_box_hm |>
+#   hchart(
+#     "boxplot",
+#     hcaes(
+#       x = label,
+#       low = low, q1 = q1, median = med,
+#       q3 = q3, high = high,
+#       group = cohort
+#     )
+#   ) |>
+#   hc_colors(c("#5E81AC", "#BF616A")) |>
+#   hc_plotOptions(
+#     boxplot = list(
+#       fillColor = NULL,   # <- "NULL" makes Highcharts use the series color as fill
+#       colorByPoint = FALSE
+#     )
+#   )
+
+tab1<- final_tbl_clean %>%
+  gt() %>%
+  # tab_header(
+  #   title = "Alkaloid Levels by Age Group and Cohort",
+  #   subtitle = "Summary statistics with Wilcoxon test per age group"
+  # ) %>%
+  fmt_number(
+    columns = where(is.numeric),
+    decimals = 3
+  ) %>%
+         fmt_number(
+    columns = c(cases_n,controls_n),
+    decimals = 0
+  ) %>%
+  cols_label(
+    p_label = "Wilcoxon p",
+    cases_n="N. Cases",
+    controls_n="N. Controls",
+    cases_mean_range = "Cases Mean (Min-Max)",
+    controls_mean_range = "Controls Mean (Min-Max)",
+    cases_median_iqr = "Cases Median (IQR)",
+    controls_median_iqr = "Controls Median (IQR)"
+  )|>
+                theme_gt_size_color(color = "#5B82D8",ftsize = "small")
+
+
+```
+
+#### Pyrrolizidine Alkaloid (PA) Levels - Cases vs Controls by Age
+
+::::: {style="display: flex; flex-direction: column; height: 600px; gap: 10px;"}
+::: {style="flex: 2; overflow: auto;"}
+```{r}
+hc
+
+```
+:::
+
+::: {style="flex: 1; overflow: auto;"}
+```{r}
+tab1
+
+```
+:::
+:::::
+
+#### Heavy metal Levels - Cases vs Controls by Age
+
+::::::: {.column-body-outset style="display: flex;flex-direction: row; gap: 10px; height: 400px; width: 100%;"}
+::: {style="flex: 1; overflow: hidden;"}
+```{r}
+p1
+
+```
+:::
+
+::: {style="flex: 1; overflow: hidden;"}
+```{r}
+p2
+
+```
+:::
+
+::: {style="flex: 1; overflow: hidden;"}
+```{r}
+p3
+
+```
+:::
+
+::: {style="flex: 1; overflow: hidden;"}
+```{r}
+p4
+
+```
+:::
+:::::::
+
+## Column {width="30%"}
+
+### Row {height="20%"}
+
+```{r}
+#| label: treat-values
+#| results: hide
+
+atb_received<-  data_cases|>
+        dplyr::filter(!is.na(hx_abx_typ.factor))|>
+        dplyr::select("record_id",hx_abx_typ.factor)|>dplyr::select(record_id)|>n_distinct()
+atb_pct=atb_received/total_cases
+
+
+
+
+
+```
+
+```{r}
+#| expandable: false
+
+value_box(
+        # title = div(style = "font-size: 24px; text-align: center;", "Total cases"),
+        title="Antibiotics use",
+        value = div(style = "font-size: 60px;", scales::percent(atb_pct)), #scales::comma(total_cases),
+        showcase = fontawesome::fa("pills",height = "3em",prefer_type = "regular"),#bs_icon("hospital"),
+        full_screen = TRUE,
+        showcase_layout = "left center", # "left center", "top right", or "bottom"
+        theme = value_box_theme(fg = "#FFFFBF", bg = "#f2bc40"),
+        class = "border" # "blue", "purple", "pink", "red", "orange", "yellow", "green", "teal", and "cyan".
+)
+
+
+
+```
+
+### Row {.tabset height="80%"}
+
+```{r}
+#| title: Symptoms Prevalence
+
+
+oth_sx_list <- c("sx_fatigue", "sx_anorexia", "sx_nausea",# "Abdomen_lesion", "Nares_lesion", 
+                 "sx_abdo_pain", "sx_msk_cramps",
+                 "sx_tetany", "sx_dyspnoea","sx_confusion","sx_weakness",
+                 "oedema")
+
+
+data_cc |>
+        dplyr::filter(cohort=="cases")|>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> # keep baseline
+  # dplyr::select("record_id",oth_sx_list)|>
+                dplyr::select("record_id",contains("sx_"))|>
+        dplyr::select(!contains("factor"))|>
+                        dplyr::select(where(~ !all(is.na(.))))|>
+
+        sjlabelled::label_to_colnames()|>
+  unlabel()|>pivot_longer(
+    cols = -c(`Record ID`),
+    names_to = "name",
+    values_to = "value"
+  )|>
+  dplyr::mutate(value_num=to_yn_num(value))|>
+  dplyr::filter(!is.na(value))|>
+  dplyr::summarise(n=sum(value_num,na.rm=T),.by=c(`Record ID`,name))|>
+  dplyr::mutate(prev=ifelse(n>0,"Yes","No"),.by=c(name))|>
+  dplyr::summarise(
+    N = n_distinct(`Record ID`),#sum(!is.na(prev)),
+    n = sum(str_count("Yes",prev)),
+    pct = 100*n / N,
+    .by = c(name)
+  ) |>
+  dplyr::mutate(
+    lab_pct = str_c(round(pct * 100), "%"),
+    lab_n = str_c(n, " / ", N)
+  ) |>
+          dplyr::arrange(desc(n)) |>
+
+        dplyr::select(-lab_pct,-N)|>
+        gt()|>
+        # gt_merge_stack(col1 = location, col2 = groups) %>%
+        cols_label(name = "Variable",
+                   # N = "Sample size",
+                   n = "Prevalence",
+                   lab_n="Frequency",
+                   pct="Percentage",
+        ) %>%
+        fmt_percent(
+                columns = pct,
+                decimals = 1
+        )|>
+        cols_align(
+                align = c( "center"),
+                columns = c(pct,n,lab_n)
+        )|>
+        gt_plt_bar_pct(pct, fill = colors[2],scaled=TRUE,labels = TRUE )%>%
+
+        gt_color_rows(n,palette = "ggsci::red_material")|># palette = c("white", colors[1])) |>
+        cols_width(name~px(260))%>%
+        tab_options(heading.title.font.size = px(24))|>
+        theme_gt_compact()
+
+
+
+
+
+```
+
+```{r}
+#| title: Symptoms Per Group
+
+oth_sx_list <- c("sx_fatigue", "sx_anorexia", "sx_nausea",# "Abdomen_lesion", "Nares_lesion", 
+                 "sx_abdo_pain", "sx_msk_cramps",
+                 "sx_tetany", "sx_dyspnoea","sx_confusion","sx_weakness",
+                 "oedema")
+
+tab_sx<- data_cc |>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> # keep baseline
+        # dplyr::select("record_id",oth_sx_list)|>
+        dplyr::select("cohort",contains("sx_"))|>
+        dplyr::select(!contains("factor"))|>
+        dplyr::select(where(~ !all(is.na(.))))|>
+        sjlabelled::label_to_colnames()|>
+                        dplyr::select(-"...with blood")|>
+        dplyr::select(-".. duration")|>
+        dplyr::mutate(across(-c(cohort),to_yn_char))|>
+
+        gtsummary::tbl_summary( by = cohort,
+                                # include = c( Age,Sex,`Health care worker?`, 
+                                # type = list(c( age) ~ "continuous"),
+                                # label = model_labs,
+                                # percent = "col",
+                                missing_text = "Missing/Unknown",
+                                NULL)|>
+        gtsummary::add_stat_label() |>
+        gtsummary::bold_labels() |>
+        gtsummary::add_p()|>
+        gtsummary::modify_header(list(label ~ "**Variable**")) |>
+        gtsummary::as_gt()|>theme_gt_compact()
+
+data_sx_cleaned <- data_cc |>
+        dplyr::select("cohort",contains("sx_"))|>
+        dplyr::select(!contains("factor"))|>
+        dplyr::select(where(~ !all(is.na(.))))|>
+        sjlabelled::label_to_colnames()|>
+                        dplyr::select(-"...with blood")|>
+        dplyr::select(-".. duration")|>
+  sjlabelled::label_to_colnames() |>
+  dplyr::mutate(across(-cohort, to_yn_char))
+
+
+# Filter out variables with only one level ("No")
+data_sx_filtered <- data_sx_cleaned |>
+  dplyr::select(-cohort) |>
+  dplyr::select(where(~ length(unique(.[!is.na(.)])) > 1))
+
+# Re-add cohort and proceed
+data_sx_filtered <- bind_cols(data_sx_cleaned["cohort"], data_sx_filtered)
+
+# Recalculate prevalence and reorder
+sx_prevalence_order <- data_sx_filtered |>
+  dplyr::select(-cohort) |>
+  summarise(across(everything(), ~mean(. == "Yes", na.rm = TRUE))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "prevalence") |>
+  arrange(desc(prevalence)) |>
+  pull(variable)
+
+# Final ordered data
+data_sx_ordered <- data_sx_filtered |>
+  dplyr::select(cohort, all_of(sx_prevalence_order))
+data_sx_ordered |>
+  gtsummary::tbl_summary(
+    by = cohort,
+    missing_text = "Missing/Unknown"
+  ) |>
+  gtsummary::add_stat_label() |>
+  gtsummary::bold_labels() |>
+  gtsummary::add_p() |>
+  gtsummary::modify_header(list(label ~ "**Variable**")) |>
+  gtsummary::as_gt() |>
+          tab_source_note(md("Only exposures with non-zero prevalence are shown."))|>
+        theme_gt_size_color(color = "#5B82D8",ftsize = "small")
+
+
+```
+
+```{r}
+#| title: Medical Conditions
+
+
+
+cdt_var=c("dx_kidney","dx_liver","dx_diabetes","dx_tb","dx_lung","dx_heart","dx_neuro","dx_hiv","dx_premature","dx_lbw","dx_hiv_art_failure","dx_hiv_cot","dx_hiv_inh")
+data_cases |>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> # keep baseline
+        dplyr::select("record_id",contains("dx_"))|>
+        dplyr::select(!contains("factor"))|>
+        sjlabelled::label_to_colnames()|>
+                dplyr::select(where(~ !all(is.na(.))))|>
+        dplyr::mutate(across(-c(`Record ID`),to_yn_num))|>
+        unlabel()|>pivot_longer(
+                cols = -c(`Record ID`),
+                names_to = "name",
+                values_to = "value")|>
+        dplyr::mutate(value_num=to_yn_num(value))|>
+        dplyr::filter(!is.na(value))|>
+        dplyr::summarise(n=sum(value_num,na.rm=T),.by=c(`Record ID`,name))|>
+        dplyr::mutate(prev=ifelse(n>0,"Yes","No"),.by=c(name))|>
+        dplyr::summarise(
+                N = n_distinct(`Record ID`),#sum(!is.na(prev)),
+                n = sum(str_count("Yes",prev)),
+                pct =100* n / N,
+                .by = c(name))|>
+        dplyr::mutate(
+                lab_pct = str_c(round(pct * 100), "%"),
+                lab_n = str_c(n, " / ", N))|>
+        dplyr::arrange(desc(n))|>
+             dplyr::select(-lab_pct,-N)|>
+        gt()|>
+        # gt_merge_stack(col1 = location, col2 = groups) %>%
+        cols_label(name = "Variable",
+                   # N = "Sample size",
+                   n = "Prevalence",
+                   lab_n="Frequency",
+                   pct="Percentage",
+        ) %>%
+        fmt_percent(
+                columns = pct,
+                decimals = 1
+        )|>
+        cols_align(
+                align = c( "center"),
+                columns = c(pct,n,lab_n)
+        )|>
+        gt_plt_bar_pct(pct, fill = colors[2],scaled=TRUE,labels = TRUE )%>%
+
+        gt_color_rows(n,palette = "ggsci::green_material")|># palette = c("white", colors[1])) |>
+        cols_width(name~px(260))%>%
+        tab_options(heading.title.font.size = px(24))|>
+        theme_gt_compact()
+
+
+
+
+
+
+```
+
+```{r}
+#| title: Vaccination
+
+
+
+data_cases |>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> # keep baseline
+  # dplyr::select("record_id",oth_sx_list)|>
+                dplyr::select("record_id",contains("vac_"))|>
+        dplyr::select(!contains("factor"))|>
+                        dplyr::select(where(~ !all(is.na(.))))|>
+
+        sjlabelled::label_to_colnames()|>
+  unlabel()|>pivot_longer(
+    cols = -c(`Record ID`),
+    names_to = "name",
+    values_to = "value"
+  )|>
+  dplyr::mutate(value_num=to_yn_num(value))|>
+  dplyr::filter(!is.na(value))|>
+  dplyr::summarise(n=sum(value_num,na.rm=T),.by=c(`Record ID`,name))|>
+  dplyr::mutate(prev=ifelse(n>0,"Yes","No"),.by=c(name))|>
+  dplyr::summarise(
+    N = n_distinct(`Record ID`),#sum(!is.na(prev)),
+    n = sum(str_count("Yes",prev)),
+    pct = 100*n / N,
+    .by = c(name)
+  ) |>
+  dplyr::mutate(
+    lab_pct = str_c(round(pct * 100), "%"),
+    lab_n = str_c(n, " / ", N)
+  ) |>
+          dplyr::arrange(desc(n)) |>
+
+        dplyr::select(-lab_pct,-N)|>
+        gt()|>
+        # gt_merge_stack(col1 = location, col2 = groups) %>%
+        cols_label(name = "Variable",
+                   # N = "Sample size",
+                   n = "Prevalence",
+                   lab_n="Frequency",
+                   pct="Percentage",
+        ) %>%
+        fmt_percent(
+                columns = pct,
+                decimals = 1
+        )|>
+        cols_align(
+                align = c( "center"),
+                columns = c(pct,n,lab_n)
+        )|>
+        gt_plt_bar_pct(pct, fill = colors[2],scaled=TRUE,labels = TRUE )%>%
+
+        gt_color_rows(n,palette = "ggsci::blue_material")|># palette = c("white", colors[1])) |>
+        cols_width(name~px(260))%>%
+        tab_options(heading.title.font.size = px(24))|>
+        theme_gt_compact()
+
+
+
+```
+
+# Exposures {orientation="columns"}
+
+## Column {.tabset width="60%"}
+
+```{r}
+#| title: Food exposures prior to hospital admission - Cases
+#| out.width: "100%"
+#| fig.align: "center"
+
+
+
+library(ordinal)
+library(MASS)
+library(purrr)
+
+food_ord=c("bread",
+"oatmeal",
+"wheat_germ",
+"couscous",
+"pasta",
+"groundnut_flour",
+"rice_any",
+"sugar",
+"honey",
+"veg_oil",
+"nuts",
+"beans_chickp_lentils",
+"veg_exclude_potatoes",
+"leafy_veg",
+"maize_corn",
+"potatoes_any",
+"sweet_potato",
+"fruits_any",
+"black_tea",
+"herbal_infus",
+"red_meat_domestic",
+"red_meat_game",
+"poultry",
+"fish_seafood",
+"eggs",
+"milk_liquid_cow_goat",
+"milk_powder",
+"milk_products",
+"soya")
+
+carto_div_temps = c("#009392", "#39b185", "#9ccb86", "#e9e29c", "#eeb479", "#e88471", "#cf597e")
+carto_div_teal = c("#009392", "#72aaa1", "#b1c7b3", "#f1eac8", "#e5b9ad", "#d98994", "#d0587e")
+carto_div_tropic = c("#009B9E", "#42B7B9", "#A7D3D4", "#F1F1F1", "#E4C1D9", "#D691C1", "#C75DAB")
+carto_div_earth = c("#A16928", "#bd925a", "#d6bd8d", "#edeac2", "#b5c8b8", "#79a7ac", "#2887a1")
+
+pal_vintage2 <- c(
+  "Rarely/Never" = "#A16928",   # soft beige
+  "1-3 times a month" = "#bd925a", # muted taupe
+  "Once a week" = "#d6bd8d",    # warm clay
+  "2-4 week" = "#edeac2",       # dusty sienna
+  "5-6 week" = "#b5c8b8",       # cocoa brown
+  "Once a day" = "#79a7ac",     # faded coral
+  "2-3 day" = "#2887a1",        # vintage rose
+  "4+ day" = "#074895"          # antique mahogany
+)
+
+label(data_cc$alkaloid_level)="Pyrrolizidine Alkaloid Levels"
+
+df_food<-  data_cc |>
+        # dplyr::filter(cohort=="cases")|>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> # keep baseline
+  dplyr::select(record_id,cohort,redcapID,alkaloid_level,food_ord)|>
+                # dplyr::select("record_id",contains("vac_"))|>
+        dplyr::select(!contains("factor"))|>
+                        dplyr::select(where(~ !all(is.na(.))))|>
+        sjlabelled::label_to_colnames()|>
+  unlabel()|>pivot_longer(
+    cols = -c(`Record ID`,cohort,redcapID,`Pyrrolizidine Alkaloid Levels`),
+    names_to = "name",
+    values_to = "value"
+  )|>
+                dplyr::filter(!is.na(value))|>
+
+ dplyr::mutate(label = case_when(
+    value == 0 ~ "Rarely/Never",
+    value == 1 ~ "1-3 times a month",
+    value == 2 ~ "Once a week",
+    value == 3 ~ "2-4 week",
+    value == 4 ~ "5-6 week",
+    value == 5 ~ "Once a day",
+    value == 6 ~ "2-3 day",
+    value == 7 ~ "4+ day",
+    TRUE ~ NA_character_
+  ))
+df_food <- df_food %>%
+  mutate(
+    cohort = factor(cohort, levels = c("controls", "cases")),
+    value  = ordered(value, levels = sort(unique(value)))
+  )
+ 
+ 
+PA_foods <- c("Black tea", "Other herbal infusions", "Oatmeal", "Wheat germ",
+              "Maize (corn)", "Any type of bread", "Honey", "Any Nuts (including groundnuts)",
+              "Groundnut flour", "Green leafy vegetables (e.g. lettuce, spinach, cassava leaves)")
+
+
+ 
+
+
+# List of foods to test
+foods <- unique(df_food$name)
+
+  # Function to fit polr for one food and extract OR, CI, p-value
+fit_polr_food <- function(food_name){
+  
+  df_sub <- df_food %>%
+    filter(name == food_name, !is.na(value))
+  
+  # Skip foods with only one cohort
+  if(length(unique(df_sub$cohort)) < 2) return(data.frame(
+    food = food_name, OR = NA, lower_CI = NA, upper_CI = NA, p_value = NA
+  ))
+  
+  model <- polr(as.factor(value) ~ cohort, data = df_sub, Hess = TRUE)
+  coef_est <- coef(summary(model))
+  
+  # Find the cohort coefficient dynamically
+  cohort_coef <- rownames(coef_est)[grepl("^cohort", rownames(coef_est))]
+  
+  if(length(cohort_coef) == 0) return(data.frame(
+    food = food_name, OR = NA, lower_CI = NA, upper_CI = NA, p_value = NA
+  ))
+  
+  estimate <- coef_est[cohort_coef, "Value"]
+  std_error <- coef_est[cohort_coef, "Std. Error"]
+  
+  OR <- exp(estimate)
+  lower_CI <- exp(estimate - 1.96*std_error)
+  upper_CI <- exp(estimate + 1.96*std_error)
+  p_value <- 2 * pnorm(-abs(estimate/std_error))
+  
+  data.frame(
+    food = food_name,
+    OR = OR,
+    lower_CI = lower_CI,
+    upper_CI = upper_CI,
+    p_value = p_value
+  )
+}
+
+
+fit_polr_food_factors <- function(food_name){
+
+  df_sub <- df_food %>%
+    filter(name == food_name, !is.na(value)) %>%
+    mutate(
+      cohort = factor(cohort, levels = c("controls", "cases")),
+      value  = ordered(value, levels = sort(unique(value)))
+    )
+  
+  if(length(unique(df_sub$cohort)) < 2) return(data.frame(
+    food = food_name, OR = NA, lower_CI = NA, upper_CI = NA, p_value = NA
+  ))
+  
+  model <- polr(value ~ cohort, data = df_sub, Hess = TRUE)
+  coef_est <- coef(summary(model))
+  
+  estimate  <- coef_est["cohortcases", "Value"]
+  std_error <- coef_est["cohortcases", "Std. Error"]
+  
+  OR        <- exp(estimate)
+  lower_CI  <- exp(estimate - 1.96*std_error)
+  upper_CI  <- exp(estimate + 1.96*std_error)
+  p_value   <- 2 * pnorm(-abs(estimate/std_error))
+  
+  data.frame(
+    food = food_name,
+    OR = OR,
+    lower_CI = lower_CI,
+    upper_CI = upper_CI,
+    p_value = p_value
+  )
+}
+
+# Apply to all foods
+results <- map_dfr(foods, fit_polr_food_factors)
+
+# Make sure OR, CI columns are numeric
+results <- results %>%
+  mutate(
+    estimate_log = log(OR),         # log-scale for forest plot
+    ci_low_log = log(lower_CI),
+    ci_high_log = log(upper_CI),
+    forest = "",                    # placeholder column for GT forest
+    Direction = case_when(
+      OR > 1 ~ "⬆",
+      OR < 1 ~ "⬇",
+      TRUE ~ "→"
+    ),
+    Significance = case_when(
+      is.na(p_value) ~ "",
+      p_value < 0.05 ~ "*",
+      TRUE ~ ""
+    )
+  )|>
+           mutate(
+      p_value = round(p_value, 3),
+      forest = NA,
+      # expBeta = round(IRR, 3),
+      # expBeta =ifelse(IRR > 1e6, ">1e6", round(IRR, 3)),
+    CI_text = paste0(
+      # format(CI_low, digits = 2, trim = TRUE),
+        ifelse(lower_CI < 1e-6, "<1e-6", format(lower_CI, digits = 2, trim = TRUE)),
+
+      "–",
+      ifelse(upper_CI > 1e6, "+Inf", format(upper_CI, digits = 2, trim = TRUE))
+    ),
+      p_text = sprintf("%.3f", p_value)
+    )
+
+
+gt_forest <- add_forest_column_color(
+  df = results,
+  estimate_col = "estimate_log",
+  ci_low_col = "ci_low_log",
+  ci_high_col = "ci_high_log",
+  forest_col = "forest",
+  vline = 0,               # log(OR) = 0 corresponds to OR=1
+  point_size = 3,
+  errorbar_height = 0.15,
+  errorbar_size = 1,
+  vline_size = 1,
+  ggplot_height = 25,
+  aspect_ratio = 6
+)
+
+tab_food_cohort<- gt_forest|>
+        theme_gt_size_color(color ="#A3BE8C" ,ftsize = "small")|>
+        tab_header(
+                subtitle = md("**Ordinal logistic regression**"),
+                title = md("**Cases vs Controls:Food consumption**")
+        )|>
+        tab_style(
+    style = list(
+        cell_fill(color = "#FFF9C4")   # light yellow
+        # cell_text(weight = "bold")       # optional emphasis
+    ),
+    locations = cells_body(
+        rows = food %in% PA_foods
+    )
+) |>
+  tab_footnote(
+    footnote = md("
+**Methods:**  
+Each food item was analyzed separately using an **ordinal logistic regression (proportional odds model)** with the consumption frequency (from *Rarely/Never* to *+4 day/week*) as the ordered outcome.  
+The predictor was **cohort (cases vs controls)**, coded with *controls* as the reference.  
+The model estimates the log-odds that a participant belongs to a **higher consumption category** of each food.  
+Odds ratios (ORs) and 95% confidence intervals were obtained by exponentiating the regression coefficients.
+
+"),
+    locations = cells_title(groups = "title")
+  ) |>
+  tab_footnote(
+    footnote = md("
+**Interpretation:**  
+- **OR > 1** → cases have higher odds of consuming this food more frequently than controls.  
+- **OR < 1** → cases have lower odds of consuming this food compared with controls.  
+- ORs reflect **relative shifts across all ordered categories**, not absolute quantities.  
+- Foods highlighted in **yellow** correspond to items known or suspected to contain **pyrrolizidine alkaloids (PAs)**.  
+- A non-significant p-value does **not** imply equivalence; it reflects limited evidence for a difference in the ordinal distribution.  
+"),
+    locations = cells_title(groups = "subtitle")
+  )
+
+# tab_food_cohort|>gtsave(here("outputs","_tab1.ordinal.food.png"),vwidth = 1400)
+
+
+
+df_food_pa <- df_food %>%
+  filter(!is.na(`Pyrrolizidine Alkaloid Levels`))
+
+
+df_food_pa <- df_food_pa |> 
+  mutate(
+    cohort = factor(cohort, levels = c("controls", "cases")),
+    value  = as.numeric(value)   # 0–4 frequency
+  )
+
+
+# LINEAR REGERSSSION
+# 
+food_lm <- df_food_pa |> 
+  nest(data = -name) |>
+  mutate(
+    model = map(data, ~ lm(`Pyrrolizidine Alkaloid Levels` ~ value + cohort, data = .x)),
+    tidied = map(model, broom::tidy)
+  ) |>
+  unnest(tidied) |>
+  dplyr::filter(term == "value") |> 
+  dplyr::select(
+    food = name,
+    estimate, std.error, statistic, p.value
+  )
+
+
+PA_food_results <- map_dfr(unique(df_food_pa$name), function(food_name){
+  df_food_sub <- df_food_pa %>% filter(name == food_name)
+  # skip foods with only one frequency level
+  if(length(unique(df_food_sub$value)) < 2) return(data.frame(
+    food = food_name, estimate = NA, se = NA, t_value = NA, p_value = NA
+  ))
+  
+  model <- lm(`Pyrrolizidine Alkaloid Levels` ~ value +cohort, data = df_food_sub)
+  sum_model <- summary(model)
+  
+  data.frame(
+    food = food_name,
+    estimate = sum_model$coefficients["value", "Estimate"],
+    se = sum_model$coefficients["value", "Std. Error"],
+    t_value = sum_model$coefficients["value", "t value"],
+    p_value = sum_model$coefficients["value", "Pr(>|t|)"]
+  )
+})
+
+
+
+# Step 1: Prepare the table for plotting
+PA_food_results <- PA_food_results %>%
+  mutate(
+    lower_CI = estimate - 1.96 * se,
+    upper_CI = estimate + 1.96 * se,
+    forest = "",  # placeholder for GT forest plot
+    Direction = ifelse(estimate > 0, "⬆", "⬇"),
+    Significance = ifelse(p_value < 0.05, "*", "")
+  )|>
+           mutate(
+      p_value = round(p_value, 3),
+      forest = NA,
+      # expBeta = round(IRR, 3),
+      # expBeta =ifelse(IRR > 1e6, ">1e6", round(IRR, 3)),
+    CI_text = paste0(
+      # format(CI_low, digits = 2, trim = TRUE),
+        ifelse(lower_CI < 1e-6, "<1e-6", format(lower_CI, digits = 2, trim = TRUE)),
+
+      "–",
+      ifelse(upper_CI > 1e6, "+Inf", format(upper_CI, digits = 2, trim = TRUE))
+    ),
+      p_text = sprintf("%.3f", p_value)
+    )
+
+
+
+
+
+gt_table_food_pa <- add_forest_column_color_est(
+  df = PA_food_results,
+  estimate_col = "estimate",
+  ci_low_col = "lower_CI",
+  ci_high_col = "upper_CI",
+  forest_col = "forest",
+  vline = 0,               # null effect line
+  point_size = 3,
+  errorbar_height = 0.15,
+  errorbar_size = 1,
+  vline_size = 1,
+  ggplot_height = 25,
+  aspect_ratio = 6
+)
+tab_food_pa_cohort<- gt_table_food_pa |>
+  theme_gt_size_color(color = "#5E81AC", ftsize = "small")|>
+        tab_style(
+    style = list(
+        cell_fill(color = "#FFF9C4") # light yellow
+        # cell_text(weight = "bold")       # optional emphasis
+    ),
+    locations = cells_body(
+        rows = food %in% PA_foods
+    )
+)  |>
+  tab_header(
+    title = md("**Association Between Food Consumption Frequency and Pyrrolizidine Alkaloid (PA) Levels**"),
+    subtitle = md("**Linear regression adjusted for cohort (cases vs controls)**")
+  ) |>
+  tab_footnote(
+    footnote = md("
+**Methods:**  
+For each food item, we fit a separate linear regression model of the form  
+`PA level ~ consumption frequency + cohort`,  
+where *consumption frequency* is treated as an ordinal numeric variable (0–7) and *cohort* is a categorical variable (controls vs cases). Foods with no variability in consumption were excluded.
+
+**Interpretation of estimates:**  
+The coefficient reflects the **expected change in PA level (in ng/mL)** for a **1-unit increase** in food consumption frequency, **adjusting for cohort**.  
+- **Estimate > 0** → Higher consumption is associated with **higher PA levels**.  
+- **Estimate < 0** → Higher consumption is associated with **lower PA levels**.  
+- Confidence intervals represent the 95% uncertainty around the estimate.  
+- *p*-values indicate statistical evidence of association but do not account for multiple comparisons.
+
+**Caution:**  
+Each food is analyzed individually without mutual adjustment, so results may reflect correlated dietary behaviors. Interpretation should be exploratory.
+    "),
+    locations = cells_title(groups = "title")
+  )
+# tab_food_pa_cohort
+# tab_food_pa_cohort|>gtsave(here("outputs","_tab2.regression.pa.png"),vwidth = 1400)
+
+
+
+data_food<- data_cc |>
+        dplyr::filter(cohort=="cases")|>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> # keep baseline
+  dplyr::select("record_id",food_ord)|>
+                # dplyr::select("record_id",contains("vac_"))|>
+        dplyr::select(!contains("factor"))|>
+                        dplyr::select(where(~ !all(is.na(.))))|>
+        sjlabelled::label_to_colnames()|>
+  unlabel()|>pivot_longer(
+    cols = -c(`Record ID`),
+    names_to = "name",
+    values_to = "value"
+  )|>
+                dplyr::filter(!is.na(value))|>
+
+ dplyr::mutate(label = case_when(
+    value == 0 ~ "Rarely/Never",
+    value == 1 ~ "1-3 times a month",
+    value == 2 ~ "Once a week",
+    value == 3 ~ "2-4 week",
+    value == 4 ~ "5-6 week",
+    value == 5 ~ "Once a day",
+    value == 6 ~ "2-3 day",
+    value == 7 ~ "4+ day",
+    TRUE ~ NA_character_
+  ))|>
+   dplyr::mutate(N = n_distinct(`Record ID`),.by=c(name))|>
+  dplyr::summarise(n=n(),.by=c(name,N,label))|>
+  dplyr::mutate(
+    pct = 100*n / N,
+    .by = c(name)
+  ) |>
+          dplyr::arrange(desc(n)) |>
+  dplyr::mutate(
+    lab_pct = str_c(round(pct), "%"),
+    lab_n = str_c(n, " / ", N)
+  ) 
+
+plt_1<- data_food |>
+  mutate(name = str_wrap(name, 30)) |>
+  mutate(label = factor(label, levels = c(
+    "Rarely/Never", "1-3 times a month", "Once a week",
+    "2-4 week", "5-6 week", "Once a day",
+    "2-3 day", "4+ day"
+  ))) |>
+  ggplot(aes(x = pct / 100, y = fct_rev(name), fill = fct_rev(label))) +
+  geom_col(position = "fill", color = "white") +
+  scale_fill_manual(values = pal_vintage2) +
+  scale_x_continuous(labels = label_percent()) +
+  geom_text(
+    aes(label = lab_n),
+    position = position_fill(vjust = 0.5),
+    color = "white", size = 2
+  ) +
+  labs(y = NULL, x = NULL, fill = "Periodicity:") +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    axis.text = element_text(size = 8),
+    legend.text = element_text(size = 8),
+    legend.title = element_text(size = 9)
+  )
+
+
+# Prepare the data
+plot_data <- data_food |>
+  dplyr::mutate(
+    name = str_wrap(name, 30),
+    label = factor(label, levels = c(
+      "Rarely/Never", "1-3 times a month", "Once a week",
+      "2-4 week", "5-6 week", "Once a day", "2-3 day", "4+ day"
+    )),
+    name = fct_rev(name),
+    label = fct_rev(label)
+  )
+
+# Create the stacked bar chart
+plot_ly(
+  data = plot_data,
+  x = ~pct/100,
+  y = ~name,
+  type = "bar",
+  color = ~label,
+  colors = pal_vintage2,
+  text = ~lab_n,
+  textposition = "inside",
+  insidetextfont = list(color = "white", size = 10),
+  hoverinfo = "text",
+  orientation = "h"
+) %>%
+  layout(
+    barmode = "stack",
+    xaxis = list(title = "", tickformat = ".0%", tickfont = list(size = 10)),
+    yaxis = list(title = "", tickfont = list(size = 10)),
+    legend = list(title = list(text = "Periodicity:"), font = list(size = 10), orientation = "h", x = 0.5, xanchor = "center", y = -0.05)
+  )%>% 
+        layout(autosize = TRUE)
+
+
+```
+
+```{r}
+#| title: Food exposures prior to hospital admission - Controls
+#| out.width: "100%"
+#| fig.align: "center"
+
+
+
+
+data_food_controls<- data_cc |>
+        dplyr::filter(cohort=="controls")|>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> # keep baseline
+  dplyr::select("record_id",food_ord)|>
+                # dplyr::select("record_id",contains("vac_"))|>
+        dplyr::select(!contains("factor"))|>
+                        dplyr::select(where(~ !all(is.na(.))))|>
+        sjlabelled::label_to_colnames()|>
+  unlabel()|>pivot_longer(
+    cols = -c(`Record ID`),
+    names_to = "name",
+    values_to = "value"
+  )|>
+                dplyr::filter(!is.na(value))|>
+
+ dplyr::mutate(label = case_when(
+    value == 0 ~ "Rarely/Never",
+    value == 1 ~ "1-3 times a month",
+    value == 2 ~ "Once a week",
+    value == 3 ~ "2-4 week",
+    value == 4 ~ "5-6 week",
+    value == 5 ~ "Once a day",
+    value == 6 ~ "2-3 day",
+    value == 7 ~ "4+ day",
+    TRUE ~ NA_character_
+  ))|>
+   dplyr::mutate(N = n_distinct(`Record ID`),.by=c(name))|>
+  dplyr::summarise(n=n(),.by=c(name,N,label))|>
+  dplyr::mutate(
+    pct = 100*n / N,
+    .by = c(name)
+  ) |>
+          dplyr::arrange(desc(n)) |>
+  dplyr::mutate(
+    lab_pct = str_c(round(pct), "%"),
+    lab_n = str_c(n, " / ", N)
+  ) 
+
+plt_1<- data_food_controls |>
+  mutate(name = str_wrap(name, 30)) |>
+  mutate(label = factor(label, levels = c(
+    "Rarely/Never", "1-3 times a month", "Once a week",
+    "2-4 week", "5-6 week", "Once a day",
+    "2-3 day", "4+ day"
+  ))) |>
+  ggplot(aes(x = pct / 100, y = fct_rev(name), fill = fct_rev(label))) +
+  geom_col(position = "fill", color = "white") +
+  scale_fill_manual(values = pal_vintage2) +
+  scale_x_continuous(labels = label_percent()) +
+  geom_text(
+    aes(label = lab_n),
+    position = position_fill(vjust = 0.5),
+    color = "white", size = 2
+  ) +
+  labs(y = NULL, x = NULL, fill = "Periodicity:") +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    axis.text = element_text(size = 8),
+    legend.text = element_text(size = 8),
+    legend.title = element_text(size = 9)
+  )
+
+
+# Prepare the data
+plot_data_controls <- data_food_controls |>
+  dplyr::mutate(
+    name = str_wrap(name, 30),
+    label = factor(label, levels = c(
+      "Rarely/Never", "1-3 times a month", "Once a week",
+      "2-4 week", "5-6 week", "Once a day", "2-3 day", "4+ day"
+    )),
+    name = fct_rev(name),
+    label = fct_rev(label)
+  )
+
+# Create the stacked bar chart
+plot_ly(
+  data = plot_data_controls,
+  x = ~pct/100,
+  y = ~name,
+  type = "bar",
+  color = ~label,
+  colors = pal_vintage2,
+  text = ~lab_n,
+  textposition = "inside",
+  insidetextfont = list(color = "white", size = 10),
+  hoverinfo = "text",
+  orientation = "h"
+) %>%
+  layout(
+    barmode = "stack",
+    xaxis = list(title = "", tickformat = ".0%", tickfont = list(size = 10)),
+    yaxis = list(title = "", tickfont = list(size = 10)),
+    legend = list(title = list(text = "Periodicity:"), font = list(size = 10), orientation = "h", x = 0.5, xanchor = "center", y = -0.05)
+  )%>% 
+        layout(autosize = TRUE)
+
+
+```
+
+```{r}
+#| title: Exposure to medication prior to hospital admission - Cases vs Controls
+
+
+med_list <- c("paracetamol", "allergy_med", "aspirin",# "Abdomen_lesion", "Nares_lesion", 
+                 "cough_med", "ibuprofen",
+                 "hx_abx","herbal_med","other_med")
+
+
+# data_cc |>
+#           dplyr::select("cohort",med_list)|>
+#         dplyr::select(!contains("factor"))|>
+#         dplyr::select(where(~ !all(is.na(.))))|>
+#         sjlabelled::label_to_colnames()|>
+#         dplyr::mutate(across(-c(cohort),to_yn_char))|>
+#         gtsummary::tbl_summary( by = cohort,
+#                                 # include = c( Age,Sex,`Health care worker?`, 
+#                                 # type = list(c( age) ~ "continuous"),
+#                                 # label = model_labs,
+#                                 # percent = "col",
+#                                 missing_text = "Missing/Unknown",
+#                                 NULL)|>
+#         gtsummary::add_stat_label() |>
+#         gtsummary::bold_labels() |>
+#         gtsummary::add_p()|>
+#         gtsummary::modify_header(list(label ~ "**Variable**")) |>
+#         gtsummary::as_gt()|>theme_gt_compact()
+
+data_cleaned <- data_cc |>
+  dplyr::select("cohort", all_of(med_list)) |>
+  dplyr::select(!contains("factor")) |>
+  dplyr::select(where(~ !all(is.na(.)))) |>
+  sjlabelled::label_to_colnames() |>
+  dplyr::mutate(across(-cohort, to_yn_char))
+
+# Calculate prevalence across all rows (excluding cohort)
+prevalence_order <- data_cleaned |>
+  dplyr::select(-cohort) |>
+  summarise(across(everything(), ~mean(. == "Yes", na.rm = TRUE))) |>
+  pivot_longer(cols = everything(), names_to = "variable", values_to = "prevalence") |>
+  arrange(desc(prevalence)) |>
+  pull(variable)
+
+# Reorder columns by prevalence
+data_ordered <- data_cleaned |>
+  dplyr::select(cohort, all_of(prevalence_order))
+
+# Generate summary table
+tab_ordered_noincluded<- data_ordered |>
+  gtsummary::tbl_summary(
+    by = cohort,
+    missing_text = "Missing/Unknown"
+  ) |>
+  gtsummary::add_stat_label() |>
+  gtsummary::bold_labels() |>
+  gtsummary::add_p() |>
+  gtsummary::modify_header(list(label ~ "**Variable**")) |>
+  gtsummary::as_gt() |>
+  theme_gt_compact()
+
+
+
+# Filter out variables with only one level ("No")
+data_filtered <- data_cleaned |>
+  dplyr::select(-cohort) |>
+  dplyr::select(where(~ length(unique(.[!is.na(.)])) > 1))
+
+# Re-add cohort and proceed
+data_filtered <- bind_cols(data_cleaned["cohort"], data_filtered)
+
+# Recalculate prevalence and reorder
+prevalence_order <- data_filtered |>
+  dplyr::select(-cohort) |>
+  summarise(across(everything(), ~mean(. == "Yes", na.rm = TRUE))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "prevalence") |>
+  arrange(desc(prevalence)) |>
+  pull(variable)
+
+# Final ordered data
+data_ordered <- data_filtered |>
+  dplyr::select(cohort, all_of(prevalence_order))
+data_ordered |>
+  gtsummary::tbl_summary(
+    by = cohort,
+    missing_text = "Missing/Unknown"
+  ) |>
+  gtsummary::add_stat_label() |>
+  gtsummary::bold_labels() |>
+  gtsummary::add_p() |>
+  gtsummary::modify_header(list(label ~ "**Variable**")) |>
+  gtsummary::as_gt() |>
+  tab_source_note(md("Only exposures with non-zero prevalence are shown."))|>
+  theme_gt_compact()
+
+```
+
+```{r}
+#| title: Other exposures prior to hospital admission - Cases vs Controls
+
+
+expo_list <- c("exp_water", "exp_soil_sand", "exp_personal_prod",# "Abdomen_lesion", "Nares_lesion", 
+                 "exp_smoke_house", "exp_smoke_work",
+                 "toilet_access","exp_household_ill","exp_school","exp_school_outbreak",
+               "exp_travel","exp_anims_w","exp_anim_s","exp_anim_bite","exp_anim_pet")
+
+
+# 
+# data_cc |>
+#           dplyr::select("cohort",expo_list)|>
+#         dplyr::select(!contains("factor"))|>
+#         dplyr::select(where(~ !all(is.na(.))))|>
+#         sjlabelled::label_to_colnames()|>
+#         #                 dplyr::select(-"...with blood")|>
+#         # dplyr::select(-".. duration")|>
+#         dplyr::mutate(across(-c(cohort),to_yn_char))|>
+# 
+#         gtsummary::tbl_summary( by = cohort,
+#                                 # include = c( Age,Sex,`Health care worker?`, 
+#                                 # type = list(c( age) ~ "continuous"),
+#                                 # label = model_labs,
+#                                 # percent = "col",
+#                                 missing_text = "Missing/Unknown",
+#                                 NULL)|>
+#         gtsummary::add_stat_label() |>
+#         gtsummary::bold_labels() |>
+#         gtsummary::add_p()|>
+#         gtsummary::modify_header(list(label ~ "**Variable**")) |>
+#         gtsummary::as_gt()|>theme_gt_compact()
+
+
+# Preprocess and convert to Yes/No
+data_expo_cleaned <- data_cc |>
+  dplyr::select("cohort", all_of(expo_list)) |>
+  dplyr::select(!contains("factor")) |>
+  dplyr::select(where(~ !all(is.na(.)))) |>
+  sjlabelled::label_to_colnames() |>
+  dplyr::mutate(across(-cohort, to_yn_char))
+
+# Calculate prevalence across all rows (excluding cohort)
+expo_prevalence_order <- data_expo_cleaned |>
+  dplyr::select(-cohort) |>
+  summarise(across(everything(), ~mean(. == "Yes", na.rm = TRUE))) |>
+  pivot_longer(cols = everything(), names_to = "variable", values_to = "prevalence") |>
+  arrange(desc(prevalence)) |>
+  pull(variable)
+
+# Reorder columns by prevalence
+data_expo_ordered <- data_expo_cleaned |>
+  dplyr::select(cohort, all_of(expo_prevalence_order))
+
+# Generate summary table
+tab_no_included<- data_expo_ordered |>
+  gtsummary::tbl_summary(
+    by = cohort,
+    missing_text = "Missing/Unknown"
+  ) |>
+  gtsummary::add_stat_label() |>
+  gtsummary::bold_labels() |>
+  gtsummary::add_p() |>
+  gtsummary::modify_header(list(label ~ "**Variable**")) |>
+  gtsummary::as_gt() |>
+  theme_gt_compact()
+
+
+# Filter out variables with only one level ("No")
+expo_filtered <- data_expo_cleaned |>
+  dplyr::select(-cohort) |>
+  dplyr::select(where(~ length(unique(.[!is.na(.)])) > 1))
+
+# Re-add cohort and proceed
+data_expo_filtered <- bind_cols(data_expo_cleaned["cohort"], expo_filtered)
+
+# Recalculate prevalence and reorder
+expo_prevalence_order <- data_expo_filtered |>
+  dplyr::select(-cohort) |>
+  summarise(across(everything(), ~mean(. == "Yes", na.rm = TRUE))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "prevalence") |>
+  arrange(desc(prevalence)) |>
+  pull(variable)
+
+# Final ordered data
+data_expo_ordered <- data_expo_filtered |>
+  dplyr::select(cohort, all_of(expo_prevalence_order))
+data_expo_ordered |>
+  gtsummary::tbl_summary(
+    by = cohort,
+    missing_text = "Missing/Unknown"
+  ) |>
+  gtsummary::add_stat_label() |>
+  gtsummary::bold_labels() |>
+  gtsummary::add_p() |>
+  gtsummary::modify_header(list(label ~ "**Variable**")) |>
+  gtsummary::as_gt() |>
+          tab_source_note(md("Only exposures with non-zero prevalence are shown."))|>
+
+  theme_gt_compact()
+
+```
+
+## Column {width="40%"}
+
+### Row {.tabset height="70%"}
+
+```{r}
+#| title: Exposure to medication prior to hospital admission
+
+
+med_list <- c("paracetamol", "allergy_med", "aspirin",# "Abdomen_lesion", "Nares_lesion", 
+                 "cough_med", "ibuprofen",
+                 "hx_abx","herbal_med","other_med")
+
+data_cases |>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> # keep baseline
+  dplyr::select("record_id",med_list)|>
+        #         dplyr::select("record_id",contains("sx_"))|>
+        # dplyr::select(!contains("factor"))|>
+                        dplyr::select(where(~ !all(is.na(.))))|>
+
+        sjlabelled::label_to_colnames()|>
+  unlabel()|>pivot_longer(
+    cols = -c(`Record ID`),
+    names_to = "name",
+    values_to = "value"
+  )|>
+  dplyr::mutate(value_num=to_yn_num(value))|>
+  dplyr::filter(!is.na(value))|>
+  dplyr::summarise(n=sum(value_num,na.rm=T),.by=c(`Record ID`,name))|>
+  dplyr::mutate(prev=ifelse(n>0,"Yes","No"),.by=c(name))|>
+  dplyr::summarise(
+    N = n_distinct(`Record ID`),#sum(!is.na(prev)),
+    n = sum(str_count("Yes",prev)),
+    pct = 100*n / N,
+    .by = c(name)
+  ) |>
+  dplyr::mutate(
+    lab_pct = str_c(round(pct * 100), "%"),
+    lab_n = str_c(n, " / ", N)
+  ) |>
+          dplyr::arrange(desc(n)) |>
+
+        dplyr::select(-lab_pct,-N)|>
+        gt()|>
+        # gt_merge_stack(col1 = location, col2 = groups) %>%
+        cols_label(name = "Variable",
+                   # N = "Sample size",
+                   n = "Prevalence",
+                   lab_n="Frequency",
+                   pct="Percentage",
+        ) %>%
+        fmt_percent(
+                columns = pct,
+                decimals = 1
+        )|>
+        cols_align(
+                align = c( "center"),
+                columns = c(pct,n,lab_n)
+        )|>
+        gt_plt_bar_pct(pct, fill = colors[2],scaled=TRUE,labels = TRUE )%>%
+
+        gt_color_rows(n,palette = "ggsci::teal_material")|># palette = c("white", colors[1])) |>
+        cols_width(name~px(260))%>%
+        tab_options(heading.title.font.size = px(24))|>
+        theme_gt_compact()
+
+```
+
+```{r}
+#| title: Other exposures prior to hospital admission
+
+expo_list <- c("exp_water", "exp_soil_sand", "exp_personal_prod",# "Abdomen_lesion", "Nares_lesion", 
+                 "exp_smoke_house", "exp_smoke_work",
+                 "toilet_access","exp_household_ill","exp_school","exp_school_outbreak",
+               "exp_travel","exp_anims_w","exp_anim_s","exp_anim_bite","exp_anim_pet")
+data_cases |>
+        # dplyr::filter(!redcap_repeat_instrument=="follow_up")|> # keep baseline
+  dplyr::select("record_id",expo_list)|>
+                # dplyr::select("record_id",contains("vac_"))|>
+        dplyr::select(!contains("factor"))|>
+                        dplyr::select(where(~ !all(is.na(.))))|>
+
+        sjlabelled::label_to_colnames()|>
+  unlabel()|>pivot_longer(
+    cols = -c(`Record ID`),
+    names_to = "name",
+    values_to = "value"
+  )|>
+  dplyr::mutate(value_num=to_yn_num(value))|>
+  dplyr::filter(!is.na(value))|>
+  dplyr::summarise(n=sum(value_num,na.rm=T),.by=c(`Record ID`,name))|>
+  dplyr::mutate(prev=ifelse(n>0,"Yes","No"),.by=c(name))|>
+  dplyr::summarise(
+    N = n_distinct(`Record ID`),#sum(!is.na(prev)),
+    n = sum(str_count("Yes",prev)),
+    pct = 100*n / N,
+    .by = c(name)
+  ) |>
+          dplyr::arrange(desc(n)) |>
+  dplyr::mutate(
+    lab_pct = str_c(round(pct * 100), "%"),
+    lab_n = str_c(n, " / ", N)
+  ) |>
+
+        dplyr::select(-lab_pct,-N)|>
+        gt()|>
+        # gt_merge_stack(col1 = location, col2 = groups) %>%
+        cols_label(name = "Variable",
+                   # N = "Sample size",
+                   n = "Prevalence",
+                   lab_n="Frequency",
+                   pct="Percentage",
+        ) %>%
+        fmt_percent(
+                columns = pct,
+                decimals = 1
+        )|>
+        cols_align(
+                align = c( "center"),
+                columns = c(pct,n,lab_n)
+        )|>
+        gt_plt_bar_pct(pct, fill = colors[2],scaled=TRUE,labels = TRUE )%>%
+
+        gt_color_rows(n,palette = "ggsci::amber_material")|># palette = c("white", colors[1])) |>
+        cols_width(name~px(260))%>%
+        tab_options(heading.title.font.size = px(24))|>
+        theme_gt_compact()
+
+
+
+```
+
+### Row {.tabset height="30%"}
+
+```{r}
+#| title: Antibiotics exposure
+#| out.width: "100%"
+#| fig.align: "center"
+
+setcol <- function(palette_name, numcol){
+        mycolors <- colorRampPalette(palette_name)(numcol)
+        return(mycolors)
+}
+
+atb_sum<- data_cases|>
+        dplyr::filter(!is.na(hx_abx_typ.factor))|>
+        dplyr::select("record_id",hx_abx_typ.factor)|>
+        dplyr::summarise(n=n(),.by =hx_abx_typ.factor )|>
+                dplyr::mutate(`Antibiotics`=hx_abx_typ.factor)
+mycolors=setcol(pal_vintage,length(unique(atb_sum$Antibiotics)))
+
+plot_ly(
+        data = atb_sum,
+        labels = ~Antibiotics,
+        values = ~n,
+        type = "pie",
+        textinfo = "label+percent",
+        hoverinfo = "label+value+percent",
+        showlegend = FALSE,
+        marker = list(colors = mycolors[atb_sum$Antibiotics]))%>% 
+        layout(autosize = TRUE)
+
+
+pal_vintage=c("#d87c7c","#919e8b","#d7ab82","#6e7074","#61a0a8","#efa18d","#787464","#cc7e63","#724e58","#4b565b")
+
+# 
+# atb_sum|>
+#         dplyr::mutate(Antibiotics=str_split(Antibiotics," \\(",simplify = T)[,2])|>
+#         dplyr::mutate(Antibiotics=gsub(")","",Antibiotics))|>
+#         dplyr::mutate(percentage=n/sum(n))|>
+#         dplyr::mutate(label = paste0(Antibiotics,": ", n, " (", percent(percentage, accuracy = 1), ")"))|>
+#         dplyr::mutate(label_wrap=str_wrap(label,25))|>
+#         ggplot(aes(x = "", y = n, fill = Antibiotics)) +
+#   geom_bar(stat = "identity", width = 1) +
+#   coord_polar(theta = "y") +  # Convert to pie chart
+#   # theme_unhcr_void() +  
+#         theme_void()+
+#   labs(#title = "Cholera Test Results Distribution",
+#        fill = "Antibiotics:") +  # Add title and legend
+#   # theme(legend.position = "bottom") +
+#         # scale_fill_unhcr_d()+
+#         scale_fill_manual(values=mycolors)+
+#   geom_text(aes(label = label_wrap), 
+#             position = position_stack(vjust = 0.5), size = 3,color="white") +
+#         theme(legend.position = "none")
+
+```
+
+```{r}
+#| title: Pets/domestic animals exposure
+#| out.width: "100%"
+#| fig.align: "center"
+
+setcol <- function(palette_name, numcol){
+        mycolors <- colorRampPalette(palette_name)(numcol)
+        return(mycolors)
+}
+pet_sum<- data_cases|>
+        dplyr::filter(!is.na(exp_anim_pet_typ.factor))|>
+        dplyr::select("record_id",exp_anim_pet_typ.factor)|>
+        dplyr::summarise(n=n(),.by =exp_anim_pet_typ.factor )|>
+                dplyr::mutate(`Animals`=exp_anim_pet_typ.factor)
+
+mycolors=setcol(pal_vintage,length(unique(pet_sum$Animals)))
+
+plot_ly(
+        data = pet_sum,
+        labels = ~Animals,
+        values = ~n,
+        type = "pie",
+        textinfo = "label+percent",
+        hoverinfo = "label+value+percent",
+        showlegend = FALSE,
+        marker = list(colors = mycolors[pet_sum$Animals]))%>% 
+        layout(autosize = TRUE)
+
+
+
+
+```
+
+```{r}
+#| title: Type of latrine or toilet
+#| out.width: "100%"
+#| fig.align: "center"
+
+setcol <- function(palette_name, numcol){
+        mycolors <- colorRampPalette(palette_name)(numcol)
+        return(mycolors)
+}
+latrin_sum<- data_cases|>
+        dplyr::filter(!is.na(toilet_access_typ.factor))|>
+        dplyr::select("record_id",toilet_access_typ.factor)|>
+        dplyr::summarise(n=n(),.by =toilet_access_typ.factor )|>
+                dplyr::mutate(`latrin`=toilet_access_typ.factor)
+
+mycolors=setcol(pal_vintage,length(unique(latrin_sum$latrin)))
+
+plot_ly(
+        data = latrin_sum,
+        labels = ~latrin,
+        values = ~n,
+        type = "pie",
+        textinfo = "label+percent",
+        hoverinfo = "label+value+percent",
+        showlegend = FALSE,
+        marker = list(colors = mycolors[latrin_sum$latrin]))%>% 
+        layout(autosize = TRUE)
+
+
+
+
+```
