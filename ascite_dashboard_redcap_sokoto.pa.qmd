@@ -55,13 +55,10 @@ library(whomapper)
 
 # https://codehorizons.com/making-your-first-github-r-project/
 library(usethis)
-use_git_config(user.name = "Antoine Chaillon", user.email = "achaillon@health.ucsd.edu")
-git_vaccinate()
-create_github_token()
-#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
-# Current password: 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
-# gitcreds::gitcreds_set()
-# git init
+# use_git_config(user.name = "Antoine Chaillon", user.email = "achaillon@health.ucsd.edu")
+# git_vaccinate()
+# create_github_token()
+
 
 ```
 
