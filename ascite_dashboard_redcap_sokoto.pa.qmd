@@ -74,17 +74,6 @@ hm_data <- readRDS(here("data","hm_data.RDS"))
 
 
 alkaloid_data=readRDS(here("data","alkaloid_data.RDS"))
-# REDCap project uri
-uri         <- 'https://extranet.who.int/edcrc/api/'
-
-
-# * Tokens ----
-tokens_cases = c(
-        "cases" = "BC3D00F9713AE2E222D1CA3A569F4D83"
-)
-tokens_controls = c(
-        "controls" = "6B98F0B55A99A30BFA9071C408E7C098"
-)
 
 
 # * Raw data ----
