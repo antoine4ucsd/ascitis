@@ -55,9 +55,7 @@ library(whomapper)
 
 # https://codehorizons.com/making-your-first-github-r-project/
 library(usethis)
-# use_git_config(user.name = "Antoine Chaillon", user.email = "achaillon@health.ucsd.edu")
-# git_vaccinate()
-# create_github_token()
+
 
 
 ```
