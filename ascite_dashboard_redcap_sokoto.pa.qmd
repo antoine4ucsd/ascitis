@@ -74,6 +74,17 @@ hm_data <- readRDS(here("data","hm_data.RDS"))
 
 
 alkaloid_data=readRDS(here("data","alkaloid_data.RDS"))
+# REDCap project uri
+uri         <- 'https://extranet.who.int/edcrc/api/'
+
+
+# * Tokens ----
+tokens_cases = c(
+        "cases" = "BC3D00F9713AE2E222D1CA3A569F4D83"
+)
+tokens_controls = c(
+        "controls" = "6B98F0B55A99A30BFA9071C408E7C098"
+)
 
 
 # * Raw data ----
@@ -81,8 +92,8 @@ alkaloid_data=readRDS(here("data","alkaloid_data.RDS"))
 # data_cases_raw = import_redcap_data(tokens_cases, uri)
 # data_control_raw = import_redcap_data(tokens_controls, uri)
 
-data_cases_raw = read.csv("/Users/antoinechaillon/Dropbox/_who/_ascite/_codes/data/redcap2/cases/MultinationalOutbrea_DATA_2025-09-19_1626.csv")
-data_control_raw = read.csv("/Users/antoinechaillon/Dropbox/_who/_ascite/_codes/data/redcap2/controls/MultinationalOutbrea_DATA_2025-09-19_1625.csv")
+data_cases_raw = read.csv(here("redcap/cases/MultinationalOutbrea_DATA_2025-09-19_1626.csv"))
+data_control_raw = read.csv("redcap/controls/MultinationalOutbrea_DATA_2025-09-19_1625.csv")
 data_controls<- process_controls(data_control_raw)
 data_cases<- process_cases(data_cases_raw)
 data_cc <- data_postprocessing(cases,controls)
